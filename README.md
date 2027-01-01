@@ -4,6 +4,12 @@
 </div>
    
 ----
+> **vivo 深度睡眠修改版**
+>
+> 本分支基于 Cirno `9-202612311005`，版本为 `9-2027010110047-vivo`。
+> 深度睡眠功能仅在 vivo OriginOS 6 和 OriginOS 7 上实测通过，其他品牌和 ROM 尚未验证。
+> 与原版的全部差异见 [CIRNO-VIVO.md](CIRNO-VIVO.md)。
+
 [![Release](https://img.shields.io/github/release/Nep-Timeline/Cirno.svg)](https://github.com/Nep-Timeline/Cirno/releases/latest)
 [![CI_Build](https://github.com/Nep-Timeline/Cirno/actions/workflows/android.yml/badge.svg)](https://github.com/Nep-Timeline/Cirno/actions/workflows/android.yml)
 
