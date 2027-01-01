@@ -30,6 +30,7 @@ public class FreezeExemptionChecker {
         AppState appState = appRecord.getAppState();
         String pkg = appRecord.getPackageName();
         int userId = appRecord.getUserId();
+        if (io.github.adkimsm.cirno.services.OfflineSleepService.restricts(appRecord)) return null;
 
         if (appState != null && appState.isWaitingNotification()) {
             return FreezeExemption.WAITING_PUSH_RESPONSE;

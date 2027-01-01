@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
   <string name="app_name" translatable="false">Cirno</string>
   <string name="app_description">Third-party Android Freezer, Frozen applications in the background to improve device smoothness</string>
@@ -91,6 +91,7 @@
   <string name="system_not_flagged_but_frozen">Cirno has executed the freeze operation correctly, but the system has not processed it</string>
   <string name="about">About</string>
   <string name="home_about_freezer">About Cirno</string>
+  <string name="about_deep_sleep_origin">Based on Cirno 9-202612311005 with deep sleep added</string>
   <string name="about_docs">View documentation</string>
   <string name="about_github_source">View source on GitHub</string>
   <string name="about_telegram_channel">Join our Telegram channel</string>
@@ -236,4 +237,14 @@
   <string name="welcome_doc_message">Welcome to Cirno. Before getting started, please read the online documentation (cirno.bot.cd) to learn about setup and common questions.</string>
   <string name="welcome_doc_open">Open documentation</string>
   <string name="welcome_doc_open_failed">Unable to open browser. Please visit %1$s manually.</string>
+  <string name="deep_sleep_title">Deep sleep</string>
+  <string name="deep_sleep_disable_bluetooth">Turn off Bluetooth during deep sleep</string>
+  <string name="deep_sleep_summary">When the screen is off and both Wi-Fi and mobile data are off, enter deep sleep after the configured delay.</string>
+  <string name="deep_sleep_entry_delay">Sleep delay</string>
+  <string name="deep_sleep_minutes">%1$d min</string>
+  <string name="deep_sleep_whitelist">Deep sleep allowlist</string>
+  <string name="deep_sleep_builtin_exempt">Automatically exempt from deep sleep</string>
+  <string name="deep_sleep_app_exemption_a11y">Exempt %1$s from deep sleep</string>
+  <string name="deep_sleep_save_failed">Could not save deep sleep settings</string>
+  <string name="deep_sleep_whitelist_save_failed">Could not save the deep sleep allowlist</string>
 </resources>

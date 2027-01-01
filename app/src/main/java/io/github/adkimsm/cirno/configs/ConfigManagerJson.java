@@ -13,6 +13,7 @@ import java.io.IOException;
 import io.github.adkimsm.cirno.GlobalVars;
 import io.github.adkimsm.cirno.configs.settings.ApplicationSettings;
 import io.github.adkimsm.cirno.configs.settings.GlobalSettings;
+import io.github.adkimsm.cirno.configs.settings.OfflineSleepConfigPatch;
 import io.github.adkimsm.cirno.log.Log;
 import io.github.adkimsm.cirno.utils.RWUtils;
 
@@ -236,8 +237,34 @@ public class ConfigManagerJson {
         return result;
     }
 
-    public boolean saveConfigSU() {
+    public synchronized boolean saveConfigSU() {
         return writeConfigByMode(true);
+    }
+
+    public synchronized boolean saveOfflineSleepSettingSU(OfflineSleepConfigPatch.Field field, Object value) {
+        SuFile target = new SuFile(GlobalVars.CONFIG_DIR + "/" + globalSettingsName);
+        SuFile temporary = new SuFile(GlobalVars.CONFIG_DIR + "/.offline-sleep-" + java.util.UUID.randomUUID());
+        try {
+            String old = RWUtils.readConfig(target);
+            if (old == null) return false;
+            String updated = gson.toJson(OfflineSleepConfigPatch.apply(old, field, value));
+            RWUtils.writeStringToFileSU(temporary, updated, false);
+            String src = shellQuote(temporary.getAbsolutePath());
+            String dst = shellQuote(target.getAbsolutePath());
+            // The temporary is in the same directory and gets its permissions before the atomic rename.
+            return Shell.cmd("chown system:system " + src + " && chmod 0660 " + src
+                    + " && (restorecon " + src + " >/dev/null 2>&1 || true)"
+                    + " && mv -f " + src + " " + dst).exec().isSuccess();
+        } catch (IOException | RuntimeException e) {
+            Log.e("Save Offline Sleep Setting", e);
+            return false;
+        } finally {
+            try { if (temporary.exists()) temporary.delete(); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    private static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\\''") + "'";
     }
 
     public String dumpGlobalSettingsJson() {

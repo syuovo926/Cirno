@@ -112,6 +112,7 @@ public class FreezerHandler {
             return;
         boolean posted = handler.post(() -> {
             if (appRecord.getAppState() == expectedState
+                    && !io.github.adkimsm.cirno.services.OfflineSleepService.restricts(appRecord)
                     && io.github.adkimsm.cirno.services.AudioPlaybackEvidence.isCurrentActive(
                             appRecord, expectedState, evidenceRevision)) {
                 long generation = io.github.adkimsm.cirno.services.AudioPlaybackEvidence

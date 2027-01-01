@@ -39,6 +39,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.adkimsm.cirno.BuildConfig
 import io.github.adkimsm.cirno.R
+import io.github.adkimsm.cirno.ui.page.MaterialOfflineSleepSettings
 import io.github.adkimsm.cirno.ui.core.feature.NETWORK_SPEED_THRESHOLD_MAX
 import io.github.adkimsm.cirno.ui.core.feature.NETWORK_SPEED_THRESHOLD_MIN
 import io.github.adkimsm.cirno.ui.core.feature.formatSpeedThreshold
@@ -111,13 +112,14 @@ fun MaterialSettingsPage(
 
     MaterialPageScaffold(
         title = stringResource(R.string.settings),
-        subtitle = "v${BuildConfig.VERSION_NAME}",
+        subtitle = BuildConfig.VERSION_NAME,
         padding = padding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (active) {
             item(key = "freeze_group") {
                 MaterialSettingsSection(title = freezeGroupTitle) {
+                    MaterialOfflineSleepSettings()
                     MaterialDropdownItem(
                         icon = Icons.Rounded.AcUnit,
                         title = freezerModeTitle,

@@ -193,7 +193,7 @@ fun buildInfoDeviceSummary(
         unknown
     }
     return InfoDeviceSummary(
-        managerVersion = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}-${BuildConfig.BUILD_TIME})",
+        managerVersion = BuildConfig.VERSION_NAME,
         hookType = if (working && hookType != null) hookType else unknown,
         androidVersion = androidVersion,
         xposedVersion = xposedVersion,
@@ -211,9 +211,7 @@ class InfoScreenStateHolder {
         showUpdateDialog = false
     }
 
-    fun startUpdateCheck() {
-        isCheckingUpdate = true
-    }
+    fun startUpdateCheck() = Unit
 }
 
 class HotReloadStateHolder(

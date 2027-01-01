@@ -29,12 +29,16 @@ public class AppService {
 
         Map<String, AppRecord> appRecords = APP_RECORD_MAP.computeIfAbsent(userId, k -> new ConcurrentHashMap<>());
 
-        return appRecords.computeIfAbsent(packageName, pkg -> {
+        AppRecord cached = appRecords.get(packageName);
+        if (cached != null) return cached;
+        AppRecord record = appRecords.computeIfAbsent(packageName, pkg -> {
             ApplicationInfo applicationInfo = ActivityManagerService.getApplicationInfo(pkg, userId);
             if (applicationInfo == null)
                 return null;
             return new AppRecord(applicationInfo);
         });
+        if (record != null) OfflineSleepService.onAppInventoryChanged();
+        return record;
     }
 
     /** Returns an existing cache entry without querying PackageManager or creating a record. */

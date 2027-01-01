@@ -1,0 +1,2393 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index f5b8bbb..3bcd469 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -73,7 +73,7 @@ configure<ApplicationExtension> {
+         minSdk = 31
+         targetSdk = 37
+         versionCode = 9
+-        versionName = "${versionCode}-${buildTime}"
++        versionName = "9-2027010110047-vivo"
+     }
+ 
+     val freezerType = "Cirno"
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/configs/ConfigFileObserver.java b/app/src/main/java/io/github/adkimsm/cirno/configs/ConfigFileObserver.java
+index d847dbf..3ef8301 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/configs/ConfigFileObserver.java
++++ b/app/src/main/java/io/github/adkimsm/cirno/configs/ConfigFileObserver.java
+@@ -27,7 +27,7 @@ public class ConfigFileObserver extends FileObserver {
+     private static final Object LOCK = new Object();
+ 
+     public ConfigFileObserver() {
+-        super(GlobalVars.CONFIG_DIR, FileObserver.DELETE | FileObserver.DELETE_SELF | FileObserver.MODIFY | FileObserver.MOVE_SELF);
++        super(GlobalVars.CONFIG_DIR, FileObserver.DELETE | FileObserver.DELETE_SELF | FileObserver.MODIFY | FileObserver.MOVE_SELF | FileObserver.MOVED_TO);
+         reInit();
+         readConfigSynchronized();
+     }
+@@ -51,6 +51,7 @@ public class ConfigFileObserver extends FileObserver {
+                 break;
+             }
+             case FileObserver.DELETE:
++            case FileObserver.MOVED_TO:
+             case FileObserver.MODIFY: {
+                 // 只响应两个配置文件的变化，无关文件事件不再取消已排队的重载任务
+                 if (!GLOBAL_SETTINGS_FILE.equals(path) && !APPLICATION_SETTINGS_FILE.equals(path)) break;
+@@ -87,6 +88,7 @@ public class ConfigFileObserver extends FileObserver {
+             BatteryOptimizationService.requestSync(0);
+             NetworkSpeedMonitor.onConfigurationChanged();
+             ReKernel.syncMonitorNetApps();
++            io.github.adkimsm.cirno.services.OfflineSleepService.refresh();
+             NotificationExemptionHandler.requestRefresh();
+             AudioPlaybackEvidence.onConfigurationChanged(AppService.getAllRecordsSnapshot());
+             io.github.adkimsm.cirno.services.LocationEvidence.onConfigurationChanged();
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/configs/ConfigManagerJson.java b/app/src/main/java/io/github/adkimsm/cirno/configs/ConfigManagerJson.java
+index 2bb9d41..5ce830d 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/configs/ConfigManagerJson.java
++++ b/app/src/main/java/io/github/adkimsm/cirno/configs/ConfigManagerJson.java
+@@ -13,6 +13,7 @@ import java.io.IOException;
+ import io.github.adkimsm.cirno.GlobalVars;
+ import io.github.adkimsm.cirno.configs.settings.ApplicationSettings;
+ import io.github.adkimsm.cirno.configs.settings.GlobalSettings;
++import io.github.adkimsm.cirno.configs.settings.OfflineSleepConfigPatch;
+ import io.github.adkimsm.cirno.log.Log;
+ import io.github.adkimsm.cirno.utils.RWUtils;
+ 
+@@ -236,10 +237,36 @@ public class ConfigManagerJson {
+         return result;
+     }
+ 
+-    public boolean saveConfigSU() {
++    public synchronized boolean saveConfigSU() {
+         return writeConfigByMode(true);
+     }
+ 
++    public synchronized boolean saveOfflineSleepSettingSU(OfflineSleepConfigPatch.Field field, Object value) {
++        SuFile target = new SuFile(GlobalVars.CONFIG_DIR + "/" + globalSettingsName);
++        SuFile temporary = new SuFile(GlobalVars.CONFIG_DIR + "/.offline-sleep-" + java.util.UUID.randomUUID());
++        try {
++            String old = RWUtils.readConfig(target);
++            if (old == null) return false;
++            String updated = gson.toJson(OfflineSleepConfigPatch.apply(old, field, value));
++            RWUtils.writeStringToFileSU(temporary, updated, false);
++            String src = shellQuote(temporary.getAbsolutePath());
++            String dst = shellQuote(target.getAbsolutePath());
++            // The temporary is in the same directory and gets its permissions before the atomic rename.
++            return Shell.cmd("chown system:system " + src + " && chmod 0660 " + src
++                    + " && (restorecon " + src + " >/dev/null 2>&1 || true)"
++                    + " && mv -f " + src + " " + dst).exec().isSuccess();
++        } catch (IOException | RuntimeException e) {
++            Log.e("Save Offline Sleep Setting", e);
++            return false;
++        } finally {
++            try { if (temporary.exists()) temporary.delete(); } catch (RuntimeException ignored) {}
++        }
++    }
++
++    private static String shellQuote(String value) {
++        return "'" + value.replace("'", "'\\''") + "'";
++    }
++
+     public String dumpGlobalSettingsJson() {
+         GlobalSettings settings = GlobalSettings.ensureInitialized(GlobalVars.globalSettings);
+         GlobalVars.globalSettings = settings;
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/configs/settings/GlobalSettings.java b/app/src/main/java/io/github/adkimsm/cirno/configs/settings/GlobalSettings.java
+index a1859af..a9aee1f 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/configs/settings/GlobalSettings.java
++++ b/app/src/main/java/io/github/adkimsm/cirno/configs/settings/GlobalSettings.java
+@@ -21,11 +21,25 @@ public class GlobalSettings {
+     public String hookType = HOOK_TYPE_AUTO;
+     public String freezerMode = FREEZER_MODE_UID;
+     public int freezeDelay = 5;
++    public boolean offlineSleepEnabled = false;
++    public static final int MAX_OFFLINE_SLEEP_DELAY_MINUTES = 60;
++    public int offlineSleepDelay = 60;
++    public String offlineSleepWhitelist = "";
++    public boolean offlineSleepDisableBluetooth = true;
++    // Retained for compatibility with existing backups; deep sleep no longer reads these options.
++    public boolean offlineSleepCloseBluetooth = false;
++    public int offlineSleepBluetoothDelaySeconds = 1200;
+     public int wakeFreezeDelay = 30;
+     public int networkSpeedThreshold = 102400;
+     public String batteryOptimizationMode = BATTERY_OPT_MODE_DISABLED;
+     public String logLevel = LOG_LEVEL_INFO;
+ 
++    /** Stored in seconds for existing configurations. Round up any nonzero legacy value. */
++    public static int normalizeOfflineSleepDelay(int seconds) {
++        int capped = Math.max(0, Math.min(MAX_OFFLINE_SLEEP_DELAY_MINUTES * 60, seconds));
++        return ((capped + 59) / 60) * 60;
++    }
++
+     public static GlobalSettings ensureInitialized(GlobalSettings settings) {
+         if (settings == null) {
+             return new GlobalSettings();
+@@ -33,6 +47,8 @@ public class GlobalSettings {
+         if (settings.hookType == null) {
+             settings.hookType = HOOK_TYPE_AUTO;
+         }
++        if (settings.offlineSleepWhitelist == null) settings.offlineSleepWhitelist = "";
++        settings.offlineSleepDelay = normalizeOfflineSleepDelay(settings.offlineSleepDelay);
+         if ("all_user_apps".equals(settings.batteryOptimizationMode)
+                 || "clear_user_apps".equals(settings.batteryOptimizationMode)) {
+             settings.batteryOptimizationMode = BATTERY_OPT_MODE_DISABLED;
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/configs/settings/OfflineSleepConfigPatch.java b/app/src/main/java/io/github/adkimsm/cirno/configs/settings/OfflineSleepConfigPatch.java
+new file mode 100644
+index 0000000..04077c8
+--- /dev/null
++++ b/app/src/main/java/io/github/adkimsm/cirno/configs/settings/OfflineSleepConfigPatch.java
+@@ -0,0 +1,22 @@
++package io.github.adkimsm.cirno.configs.settings;
++
++import com.google.gson.JsonObject;
++import com.google.gson.JsonParser;
++
++/** A deep sleep edit patches only its own field in the latest saved global configuration. */
++public final class OfflineSleepConfigPatch {
++    public enum Field { ENABLED, DELAY_SECONDS, WHITELIST, DISABLE_BLUETOOTH }
++    private OfflineSleepConfigPatch() {}
++
++    public static JsonObject apply(String saved, Field field, Object value) {
++        JsonObject settings = JsonParser.parseString(saved).getAsJsonObject();
++        switch (field) {
++            case ENABLED -> settings.addProperty("offlineSleepEnabled", (Boolean) value);
++            case DELAY_SECONDS -> settings.addProperty("offlineSleepDelay",
++                    GlobalSettings.normalizeOfflineSleepDelay((Integer) value));
++            case WHITELIST -> settings.addProperty("offlineSleepWhitelist", (String) value);
++            case DISABLE_BLUETOOTH -> settings.addProperty("offlineSleepDisableBluetooth", (Boolean) value);
++        }
++        return settings;
++    }
++}
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/configs/settings/OfflineSleepWhitelist.java b/app/src/main/java/io/github/adkimsm/cirno/configs/settings/OfflineSleepWhitelist.java
+new file mode 100644
+index 0000000..44878d3
+--- /dev/null
++++ b/app/src/main/java/io/github/adkimsm/cirno/configs/settings/OfflineSleepWhitelist.java
+@@ -0,0 +1,43 @@
++package io.github.adkimsm.cirno.configs.settings;
++
++import java.util.LinkedHashSet;
++import java.util.Set;
++
++import io.github.adkimsm.cirno.configs.policy.PolicyKey;
++
++/** Bare package names are retained as legacy all-user entries; an exact user override wins. */
++public final class OfflineSleepWhitelist {
++    private final Set<String> entries;
++
++    private OfflineSleepWhitelist(Set<String> entries) {
++        this.entries = entries;
++    }
++
++    public static OfflineSleepWhitelist parse(String value) {
++        Set<String> entries = new LinkedHashSet<>();
++        if (value != null) {
++            for (String token : value.split("[\\s,;]+")) {
++                if (!token.isBlank()) entries.add(token);
++            }
++        }
++        return new OfflineSleepWhitelist(entries);
++    }
++
++    public boolean contains(String packageName, int userId) {
++        String key = PolicyKey.of(packageName, userId);
++        return !entries.contains("!" + key) && (entries.contains(key) || entries.contains(packageName));
++    }
++
++    public static String setExempt(String value, String packageName, int userId, boolean exempt) {
++        if (packageName == null || packageName.isBlank() || userId < 0) return value == null ? "" : value;
++        OfflineSleepWhitelist list = parse(value);
++        if (list.contains(packageName, userId) == exempt) return value == null ? "" : value;
++        Set<String> entries = list.entries;
++        String key = PolicyKey.of(packageName, userId);
++        entries.remove(key);
++        entries.remove("!" + key);
++        boolean inherited = entries.contains(packageName);
++        if (exempt != inherited) entries.add(exempt ? key : "!" + key);
++        return String.join(",", entries);
++    }
++}
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/hooks/android/wakelock/WakeLockHook.java b/app/src/main/java/io/github/adkimsm/cirno/hooks/android/wakelock/WakeLockHook.java
+index 8b92ee5..7682e67 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/hooks/android/wakelock/WakeLockHook.java
++++ b/app/src/main/java/io/github/adkimsm/cirno/hooks/android/wakelock/WakeLockHook.java
+@@ -3,12 +3,20 @@ package io.github.adkimsm.cirno.hooks.android.wakelock;
+ import android.os.Build;
+ import android.os.IBinder;
+ import android.os.WorkSource;
++import java.lang.reflect.Method;
++import java.util.Arrays;
++import io.github.adkimsm.cirno.reflect.CakeReflection;
++import io.github.adkimsm.cirno.services.OfflineSleepWakeLocks;
++import io.github.adkimsm.cirno.services.OfflineSleepService;
++import io.github.adkimsm.cirno.services.OfflineSleepWakeLockPolicy;
+ 
+ import io.github.adkimsm.cirno.configs.checkers.AppConfigs;
+ import io.github.adkimsm.cirno.reflect.CakeHooker;
+ import io.github.adkimsm.cirno.entity.AppRecord;
+ import io.github.adkimsm.cirno.framework.HookTarget;
+ import io.github.adkimsm.cirno.framework.MethodHook;
++import io.github.adkimsm.cirno.framework.XposedInstance;
++import io.github.adkimsm.cirno.log.Log;
+ import io.github.adkimsm.cirno.services.AppService;
+ import io.github.adkimsm.cirno.utils.PKGUtils;
+ import io.github.adkimsm.cirno.utils.SystemChecker;
+@@ -23,10 +31,73 @@ public class WakeLockHook extends MethodHook {
+         Object[] params = targetParams();
+         if (params == null)
+             return new HookTarget[0];
+-        return new HookTarget[] {
+-                HookTarget.method(targetClass(), targetMethod(), params,
+-                        targetCallback(SystemChecker.isSamsung(classLoader) && Build.VERSION.SDK_INT >= 37 ? 1 : 0))
+-        };
++        var targets = new java.util.ArrayList<HookTarget>();
++        targets.add(HookTarget.method(targetClass(), targetMethod(), params,
++                targetCallback(SystemChecker.isSamsung(classLoader) && Build.VERSION.SDK_INT >= 37 ? 1 : 0)));
++        Class<?> service = CakeReflection.findClassIfExists(targetClass(), classLoader);
++        Class<?> lock = CakeReflection.findClassIfExists(targetClass() + "$WakeLock", classLoader);
++        if (service == null || lock == null) return targets.toArray(new HookTarget[0]);
++        var refresh = CakeReflection.findMethodExactIfExists(service, "updateWakeLockDisabledStatesLocked");
++        if (refresh == null) return targets.toArray(new HookTarget[0]);
++
++        // Use the PMS transition shared by acquire/refresh. ART can inline the tiny setter,
++        // and the caller needs the final transition result to notify Android correctly.
++        for (String name : new String[]{"setWakeLockDisabledStateLocked", "updateWakeLockDisabledStateLocked"}) {
++            var state = CakeReflection.findMethodExactIfExists(service, name, lock);
++            if (state == null || state.getReturnType() != boolean.class) continue;
++            // Removing optimized direct call sites keeps this hook effective on warm system_server.
++            var acquire = CakeReflection.findMethodExactIfExists(service, targetMethod(), params);
++            deoptimizeNativeTransition(acquire);
++            if (targetMethod().startsWith("-$$Nest$")) {
++                deoptimizeNativeTransition(CakeReflection.findMethodExactIfExists(service,
++                        "acquireWakeLockInternal", Arrays.copyOfRange(params, 1, params.length)));
++            }
++            deoptimizeNativeTransition(refresh);
++            deoptimizeNativeTransition(state);
++            targets.add(HookTarget.method(targetClass(), name, new Object[]{lock},
++                    (CakeHooker.ReplacementCallback) chain -> {
++                        OfflineSleepWakeLocks.attach(chain.getThisObject());
++                        Object wakeLock = chain.getArgs().get(0);
++                        boolean shouldDisable = OfflineSleepWakeLocks.shouldDisable(wakeLock);
++                        if (!shouldDisable) return chain.proceed();
++                        boolean wasDisabled;
++                        try {
++                            wasDisabled = CakeReflection.getBooleanField(wakeLock, "mDisabled");
++                        } catch (RuntimeException | LinkageError ignored) {
++                            return chain.proceed(); // Unsupported OEM fields; keep Android behavior.
++                        }
++                        boolean platformChanged = (Boolean) chain.proceed();
++                        return OfflineSleepWakeLockPolicy.finishRestrictedNativeTransition(
++                                wasDisabled, platformChanged,
++                                () -> CakeReflection.getBooleanField(wakeLock, "mDisabled"),
++                                () -> CakeReflection.setBooleanField(wakeLock, "mDisabled", true));
++                    }));
++            return targets.toArray(new HookTarget[0]);
++        }
++
++        // Preserve the existing fallback when only the lock setter is identifiable.
++        var setter = CakeReflection.findMethodExactIfExists(lock, "setDisabled", boolean.class);
++        if (setter != null && setter.getReturnType() == boolean.class) {
++            targets.add(HookTarget.method(lock.getName(), "setDisabled", new Object[]{boolean.class},
++                    (CakeHooker.ReplacementCallback) chain -> {
++                        if (Boolean.FALSE.equals(chain.getArgs().get(0))
++                                && OfflineSleepWakeLocks.shouldDisable(chain.getThisObject())) {
++                            return chain.proceed(new Object[]{true});
++                        }
++                        return chain.proceed();
++                    }));
++        }
++        return targets.toArray(new HookTarget[0]);
++    }
++
++    private static void deoptimizeNativeTransition(Method method) {
++        if (method == null) return;
++        try {
++            if (!XposedInstance.deoptimize(method))
++                Log.w("PMS wake-lock deoptimization unavailable: " + method.getName());
++        } catch (RuntimeException | LinkageError e) {
++            Log.w("PMS wake-lock deoptimization unavailable: " + method.getName(), e);
++        }
+     }
+ 
+     private String targetClass() {
+@@ -56,6 +127,7 @@ public class WakeLockHook extends MethodHook {
+         return new CakeHooker.Callback() {
+             @Override
+             public void call(CakeHooker.BeforeHookCallback callback) {
++                OfflineSleepWakeLocks.attach(offset == 0 ? callback.getThisObject() : callback.getArgs()[0]);
+                 String packageName = (String) callback.getArgs()[4 + offset];
+                 int uid = (int) callback.getArgs()[7 + offset];
+ 
+@@ -63,10 +135,27 @@ public class WakeLockHook extends MethodHook {
+                 if (appRecord == null)
+                     return;
+ 
++                if (OfflineSleepWakeLockPolicy.retainNativeAcquisition(callback.getArgs(), offset,
++                        OfflineSleepService.restricts(appRecord))) {
++                    // Register with PMS; the disabled-state hook handles this partial lock.
++                    return;
++                }
++
+                 if (appRecord.isFrozen()
+                         && !AppConfigs.isNetworkMessageAllowed(packageName, PKGUtils.getUserId(uid)))
+                     callback.returnAndSkip(null);
+             }
++
++            @Override
++            public void call(CakeHooker.AfterHookCallback callback) {
++                if (callback.throwable != null || !OfflineSleepService.isActive()) return;
++                Object[] args = callback.getArgs();
++                int uid = (Integer) args[offset + 7];
++                if (!OfflineSleepWakeLockPolicy.retainNativeAcquisition(args, offset,
++                        OfflineSleepService.restrictsUid(uid) || args[offset + 5] != null)) return;
++                Object service = offset == 0 ? callback.getThisObject() : args[0];
++                OfflineSleepWakeLocks.reconcileAcquired(service, (IBinder) args[offset]);
++            }
+         };
+     }
+ }
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/log/Log.java b/app/src/main/java/io/github/adkimsm/cirno/log/Log.java
+index 7c6490f..24b6f58 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/log/Log.java
++++ b/app/src/main/java/io/github/adkimsm/cirno/log/Log.java
+@@ -21,7 +21,7 @@ public class Log {
+     private final static File currentLog = new File(GlobalVars.LOG_DIR, "current.log");
+ 
+     static {
+-        i("当前Cirno版本: v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + "-" + BuildConfig.BUILD_TIME + ")");
++        i("当前Cirno版本: " + BuildConfig.VERSION_NAME);
+         i("设备Android SDK: " + Build.VERSION.SDK_INT);
+     }
+ 
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/master/AndroidHooks.java b/app/src/main/java/io/github/adkimsm/cirno/master/AndroidHooks.java
+index 4935348..1d99906 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/master/AndroidHooks.java
++++ b/app/src/main/java/io/github/adkimsm/cirno/master/AndroidHooks.java
+@@ -365,6 +365,7 @@ public class AndroidHooks {
+         }
+         NotificationExemptionHandler.stopForHotReload();
+         NetworkStateMonitor.stopForHotReload();
++        io.github.adkimsm.cirno.services.OfflineSleepService.stopForHotReload();
+         NetworkSpeedMonitor.stopForHotReload();
+         MonitorBinderHub.stopForHotReload();
+         NkBinderService.stop();
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/services/AppService.java b/app/src/main/java/io/github/adkimsm/cirno/services/AppService.java
+index 5490ce9..c618b48 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/services/AppService.java
++++ b/app/src/main/java/io/github/adkimsm/cirno/services/AppService.java
+@@ -29,12 +29,16 @@ public class AppService {
+ 
+         Map<String, AppRecord> appRecords = APP_RECORD_MAP.computeIfAbsent(userId, k -> new ConcurrentHashMap<>());
+ 
+-        return appRecords.computeIfAbsent(packageName, pkg -> {
++        AppRecord cached = appRecords.get(packageName);
++        if (cached != null) return cached;
++        AppRecord record = appRecords.computeIfAbsent(packageName, pkg -> {
+             ApplicationInfo applicationInfo = ActivityManagerService.getApplicationInfo(pkg, userId);
+             if (applicationInfo == null)
+                 return null;
+             return new AppRecord(applicationInfo);
+         });
++        if (record != null) OfflineSleepService.onAppInventoryChanged();
++        return record;
+     }
+ 
+     /** Returns an existing cache entry without querying PackageManager or creating a record. */
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/services/FreezerService.java b/app/src/main/java/io/github/adkimsm/cirno/services/FreezerService.java
+index b112545..f8e0a47 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/services/FreezerService.java
++++ b/app/src/main/java/io/github/adkimsm/cirno/services/FreezerService.java
+@@ -335,6 +335,9 @@ public class FreezerService {
+ 
+         FreezerHandler.removeAppMessage(appRecord);
+         thawProcesses(appRecord, reason);
++        // Direct thaw also serves synchronous component/service recovery. Never block it globally.
++        if (OfflineSleepService.restricts(appRecord))
++            FreezerHandler.sendTemporaryFreezeMessage(appRecord, 1000);
+     }
+ 
+     static void thawProcesses(AppRecord appRecord) {
+@@ -481,6 +484,14 @@ public class FreezerService {
+     public static void temporaryUnfreezeIfNeed(AppRecord appRecord, String reason, long interval) {
+         if (appRecord == null)
+             return;
++        if (OfflineSleepService.restricts(appRecord)) {
++            // Required synchronous IPC must complete; it gets a bounded thaw, never a permanent exemption.
++            if (reason == null || !(reason.contains("Binder") || reason.contains("Provider"))) return;
++            FreezerHandler.removeAppMessage(appRecord);
++            thawProcesses(appRecord, reason);
++            FreezerHandler.sendTemporaryFreezeMessage(appRecord, Math.min(Math.max(1, interval), 1000));
++            return;
++        }
+ 
+         boolean blacklisted = AppConfigs.isBlackApp(appRecord.getPackageName(), appRecord.getUserId());
+         if (!blacklisted && appRecord.isSystem()) {
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/services/NetworkStateMonitor.java b/app/src/main/java/io/github/adkimsm/cirno/services/NetworkStateMonitor.java
+index 815e60c..da6ce49 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/services/NetworkStateMonitor.java
++++ b/app/src/main/java/io/github/adkimsm/cirno/services/NetworkStateMonitor.java
+@@ -21,6 +21,7 @@ public class NetworkStateMonitor {
+     private static volatile ConnectivityManager.NetworkCallback sCallback;
+ 
+     public static synchronized void init() {
++        OfflineSleepService.init();
+         if (sCallback != null)
+             return;
+ 
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/services/OfflineBluetoothController.java b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineBluetoothController.java
+new file mode 100644
+index 0000000..3999d33
+--- /dev/null
++++ b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineBluetoothController.java
+@@ -0,0 +1,82 @@
++package io.github.adkimsm.cirno.services;
++
++import android.bluetooth.BluetoothAdapter;
++import android.bluetooth.BluetoothManager;
++import android.content.Context;
++import io.github.adkimsm.cirno.log.Log;
++import io.github.adkimsm.cirno.threads.FreezerHandler;
++
++/** Issues radio requests at entry and exit only; adapter transitions are asynchronous. */
++final class OfflineBluetoothController {
++    private static final OfflineBluetoothOwnership ownership = new OfflineBluetoothOwnership();
++    private static final Runnable reconcile = OfflineBluetoothController::reconcileOnExit;
++    private static Context context;
++
++    static synchronized void enter(Context ctx) {
++        // BluetoothManager attributes adapter calls to the context used to obtain it.
++        context = ctx.createAttributionContext("CirnoOfflineSleep");
++        FreezerHandler.handler.removeCallbacks(reconcile);
++        apply(ownership.enter(state()));
++    }
++
++    static synchronized void exit() {
++        apply(ownership.exit(state()));
++        FreezerHandler.handler.removeCallbacks(reconcile);
++        // Covers a late state transition if the receiver is briefly absent during hook reload.
++        if (ownership.isRestorePending()) FreezerHandler.handler.postDelayed(reconcile, 7000);
++    }
++
++    static synchronized void finishExitForHotReload() {
++        FreezerHandler.handler.removeCallbacks(reconcile);
++        apply(ownership.finishExitForHotReload(state()));
++    }
++
++    static synchronized void onStateChanged(int adapterState) {
++        OfflineBluetoothOwnership.State observed = toState(adapterState);
++        if (observed == null || observed != state()) return; // Ignore an outdated transition notification.
++        apply(ownership.changed(observed));
++        if (!ownership.isRestorePending()) FreezerHandler.handler.removeCallbacks(reconcile);
++    }
++
++    private static synchronized void reconcileOnExit() {
++        apply(ownership.reconcileExit(state()));
++    }
++
++    private static BluetoothAdapter adapter() {
++        BluetoothManager manager = context == null ? null : context.getSystemService(BluetoothManager.class);
++        return manager == null ? null : manager.getAdapter();
++    }
++
++    private static OfflineBluetoothOwnership.State state() {
++        try {
++            BluetoothAdapter a = adapter();
++            return a == null ? null : toState(a.getState());
++        } catch (Throwable e) {
++            return null;
++        }
++    }
++
++    private static OfflineBluetoothOwnership.State toState(int value) {
++        return switch (value) {
++            case BluetoothAdapter.STATE_ON -> OfflineBluetoothOwnership.State.ON;
++            case BluetoothAdapter.STATE_OFF -> OfflineBluetoothOwnership.State.OFF;
++            case BluetoothAdapter.STATE_TURNING_OFF -> OfflineBluetoothOwnership.State.TURNING_OFF;
++            case BluetoothAdapter.STATE_TURNING_ON -> OfflineBluetoothOwnership.State.TURNING_ON;
++            default -> null;
++        };
++    }
++
++    @SuppressWarnings("deprecation")
++    private static void apply(OfflineBluetoothOwnership.Action action) {
++        if (action == OfflineBluetoothOwnership.Action.NONE) return;
++        try {
++            BluetoothAdapter a = adapter();
++            boolean ok = a != null && (action == OfflineBluetoothOwnership.Action.DISABLE ? a.disable() : a.enable());
++            if (!ok && action == OfflineBluetoothOwnership.Action.DISABLE) ownership.disableFailed();
++            Log.i("深度休眠蓝牙：" + action + " 请求" + (ok ? "成功" : "失败"));
++        } catch (Throwable e) {
++            if (action == OfflineBluetoothOwnership.Action.DISABLE) ownership.disableFailed();
++            Log.w("深度休眠蓝牙切换失败", e);
++        }
++    }
++}
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/services/OfflineBluetoothOwnership.java b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineBluetoothOwnership.java
+new file mode 100644
+index 0000000..635d466
+--- /dev/null
++++ b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineBluetoothOwnership.java
+@@ -0,0 +1,79 @@
++package io.github.adkimsm.cirno.services;
++
++/** Tracks only a Bluetooth shutdown requested by this feature, not the user's own off state. */
++public final class OfflineBluetoothOwnership {
++    public enum State { ON, OFF, TURNING_ON, TURNING_OFF }
++    public enum Action { NONE, DISABLE, ENABLE }
++    private boolean owned;
++    private boolean restorePending;
++    private boolean disableWhenReady;
++
++    public Action enter(State state) {
++        // A quick exit/re-entry can reuse a shutdown that is already in progress.
++        restorePending = false;
++        disableWhenReady = !owned && state == State.TURNING_ON;
++        if (owned || state != State.ON) return Action.NONE;
++        return requestDisable();
++    }
++
++    private Action requestDisable() {
++        disableWhenReady = false;
++        owned = true;
++        return Action.DISABLE;
++    }
++
++    public void disableFailed() { clear(); }
++
++    public Action exit(State state) {
++        disableWhenReady = false;
++        if (!owned) return Action.NONE;
++        if (state == State.TURNING_OFF || state == State.ON || state == null) {
++            // A successful disable() is only a request. The current state may still read ON.
++            restorePending = true;
++            return Action.NONE;
++        }
++        clear();
++        return state == State.OFF ? Action.ENABLE : Action.NONE;
++    }
++
++    public Action changed(State state) {
++        if (disableWhenReady) {
++            if (state == State.TURNING_ON) return Action.NONE;
++            if (state == State.ON) return requestDisable();
++            disableWhenReady = false;
++        }
++        if (state == State.ON || state == State.TURNING_ON) {
++            clear(); // A manual enable wins, until this mode is entered again.
++            return Action.NONE;
++        }
++        if (restorePending && state == State.OFF) {
++            clear();
++            return Action.ENABLE;
++        }
++        return Action.NONE;
++    }
++
++    boolean isRestorePending() { return restorePending; }
++
++    Action reconcileExit(State state) {
++        if (!restorePending) return Action.NONE;
++        if (state == State.TURNING_OFF) return Action.NONE; // Still completing; wait for the state event.
++        // Do not keep a stale claim if the request never took effect.
++        clear();
++        return state == State.OFF ? Action.ENABLE : Action.NONE;
++    }
++
++    Action finishExitForHotReload(State state) {
++        if (!restorePending) return Action.NONE;
++        clear();
++        // The old handler and receiver are about to be removed. Queue the restore with
++        // Bluetooth itself rather than let an in-flight shutdown outlive its owner.
++        return state != null && state != State.TURNING_ON ? Action.ENABLE : Action.NONE;
++    }
++
++    private void clear() {
++        disableWhenReady = false;
++        owned = false;
++        restorePending = false;
++    }
++}
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepEntrySchedule.java b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepEntrySchedule.java
+new file mode 100644
+index 0000000..9544260
+--- /dev/null
++++ b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepEntrySchedule.java
+@@ -0,0 +1,28 @@
++package io.github.adkimsm.cirno.services;
++
++/** Plans at most one entry for each uninterrupted period of eligibility. Time is elapsed realtime. */
++final class OfflineSleepEntrySchedule {
++    static final long NONE = -1;
++    static final long ENTER = -2;
++    private long eligibleSince = NONE;
++    private boolean entered;
++
++    /** Returns a future deadline in milliseconds, ENTER, or NONE. */
++    long update(boolean eligible, long now, int delaySeconds) {
++        if (!eligible) {
++            reset();
++            return NONE;
++        }
++        if (entered) return NONE;
++        if (eligibleSince == NONE) eligibleSince = now;
++        long deadline = eligibleSince + delaySeconds * 1000L;
++        if (now < deadline) return deadline;
++        entered = true;
++        return ENTER;
++    }
++
++    void reset() {
++        eligibleSince = NONE;
++        entered = false;
++    }
++}
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepPolicy.java b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepPolicy.java
+new file mode 100644
+index 0000000..da1009f
+--- /dev/null
++++ b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepPolicy.java
+@@ -0,0 +1,12 @@
++package io.github.adkimsm.cirno.services;
++
++/** Pure trigger logic shared by the hook side and unit tests. Unknown state fails open. */
++public final class OfflineSleepPolicy {
++    private OfflineSleepPolicy() {}
++
++    public static boolean shouldEnter(boolean enabled, boolean interactive,
++            Boolean wifiEnabled, Boolean dataEnabled, boolean inCall) {
++        return enabled && !interactive && !inCall && wifiEnabled != null && dataEnabled != null
++                && !wifiEnabled && !dataEnabled;
++    }
++}
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepRoles.java b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepRoles.java
+new file mode 100644
+index 0000000..c063b25
+--- /dev/null
++++ b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepRoles.java
+@@ -0,0 +1,49 @@
++package io.github.adkimsm.cirno.services;
++
++import android.content.Context;
++import android.os.Process;
++import android.os.UserHandle;
++import android.provider.Telephony;
++import android.telecom.TelecomManager;
++import java.util.HashSet;
++import java.util.Set;
++import io.github.adkimsm.cirno.GlobalVars;
++import io.github.adkimsm.cirno.reflect.CakeReflection;
++import io.github.adkimsm.cirno.utils.PKGUtils;
++
++public final class OfflineSleepRoles {
++    private OfflineSleepRoles() {}
++
++    public static Set<String> protectedPackages(Context context, int userId) {
++        return protectedPackages(context, userId, true);
++    }
++
++    public static Set<String> knownProtectedPackages(Context context, int userId) {
++        return protectedPackages(context, userId, false);
++    }
++
++    private static Set<String> protectedPackages(Context context, int userId, boolean allowOwnerFallback) {
++        Context userContext = context;
++        if (userId != PKGUtils.getUserId(Process.myUid())) {
++            try {
++                UserHandle user = UserHandle.getUserHandleForUid(userId * 100_000);
++                userContext = (Context) CakeReflection.callMethod(context, "createContextAsUser", user, 0);
++            } catch (Throwable ignored) {
++                // The hook preserves its previous safety fallback; the UI must not label another user's defaults.
++                if (!allowOwnerFallback) return Set.of(GlobalVars.PACKAGE_NAME);
++            }
++        }
++        Set<String> result = new HashSet<>();
++        result.add(GlobalVars.PACKAGE_NAME);
++        try {
++            String sms = Telephony.Sms.getDefaultSmsPackage(userContext);
++            if (sms != null) result.add(sms);
++        } catch (Throwable ignored) {}
++        try {
++            TelecomManager telecom = userContext.getSystemService(TelecomManager.class);
++            String dialer = telecom == null ? null : telecom.getDefaultDialerPackage();
++            if (dialer != null) result.add(dialer);
++        } catch (Throwable ignored) {}
++        return Set.copyOf(result);
++    }
++}
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepService.java b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepService.java
+new file mode 100644
+index 0000000..fd43f61
+--- /dev/null
++++ b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepService.java
+@@ -0,0 +1,347 @@
++package io.github.adkimsm.cirno.services;
++
++import android.app.AlarmManager;
++import android.app.PendingIntent;
++import android.bluetooth.BluetoothAdapter;
++import android.content.BroadcastReceiver;
++import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
++import android.database.ContentObserver;
++import android.net.Uri;
++import android.os.Build;
++import android.os.PowerManager;
++import android.os.SystemClock;
++import android.provider.Settings;
++import android.telecom.TelecomManager;
++import android.telephony.SubscriptionManager;
++import android.telephony.TelephonyManager;
++import java.util.HashMap;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.concurrent.atomic.AtomicReference;
++import io.github.adkimsm.cirno.GlobalVars;
++import io.github.adkimsm.cirno.configs.settings.GlobalSettings;
++import io.github.adkimsm.cirno.configs.settings.OfflineSleepWhitelist;
++import io.github.adkimsm.cirno.entity.AppRecord;
++import io.github.adkimsm.cirno.log.Log;
++import io.github.adkimsm.cirno.threads.FreezerHandler;
++
++/** Event driven policy overlay. Never writes the user's normal application configuration. */
++public final class OfflineSleepService {
++    private static final String ENTRY_ACTION = "io.github.adkimsm.cirno.OFFLINE_SLEEP_ENTRY";
++    private static final String EXTRA_DEADLINE = "deadline";
++    private static final long INVENTORY_COALESCE_MS = 75;
++    private static final OfflineSleepEntrySchedule entry = new OfflineSleepEntrySchedule();
++    private static final Runnable entryFallback = OfflineSleepService::evaluate;
++    private static final AtomicReference<OfflineSleepSignals.Tuning> observedTuning = new AtomicReference<>();
++    private static final AtomicBoolean settingsQueued = new AtomicBoolean();
++    private static final AtomicBoolean inventoryQueued = new AtomicBoolean();
++    private static final Runnable settingsRefresh = () -> {
++        settingsQueued.set(false);
++        evaluate();
++    };
++    private static final Runnable inventoryRefresh = () -> {
++        inventoryQueued.set(false);
++        refreshInventory();
++    };
++    private static final Set<AppRecord> owned = new HashSet<>();
++
++    private static volatile Context context;
++    private static volatile PowerManager power;
++    private static BroadcastReceiver alarmReceiver;
++    private static BroadcastReceiver systemReceiver;
++    private static ContentObserver observer;
++    private static volatile boolean active;
++    private static volatile Set<Integer> restrictedUids = Set.of();
++    private static String appliedWhitelist = "";
++    private static boolean bluetoothControlActive;
++    private static PendingIntent entryAlarm;
++    private static long scheduledDeadline = OfflineSleepEntrySchedule.NONE;
++
++    public static synchronized void init() {
++        if (alarmReceiver != null) return;
++        context = ActivityManagerService.getContext();
++        if (context == null) return;
++        power = context.getSystemService(PowerManager.class);
++        try {
++            // Never export the feature's private PendingIntent action.
++            alarmReceiver = new BroadcastReceiver() {
++                @Override public void onReceive(Context c, Intent intent) {
++                    if (ENTRY_ACTION.equals(intent.getAction()))
++                        onEntryAlarm(intent.getLongExtra(EXTRA_DEADLINE, OfflineSleepEntrySchedule.NONE));
++                }
++            };
++            // Bluetooth/telephony system broadcasts can come from their privileged, non-system UID.
++            // Only framework-protected actions are in this separate receiver.
++            systemReceiver = new BroadcastReceiver() {
++                @Override public void onReceive(Context c, Intent intent) {
++                    String action = intent.getAction();
++                    if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
++                        OfflineBluetoothController.onStateChanged(intent.getIntExtra(
++                                BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR));
++                    } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
++                        interruptEntry();
++                    } else if (Intent.ACTION_SCREEN_OFF.equals(action)
++                            || TelephonyManager.ACTION_PHONE_STATE_CHANGED.equals(action)
++                            || "android.net.wifi.WIFI_STATE_CHANGED".equals(action)) {
++                        evaluate(); // Recheck real screen, network and phone state immediately.
++                    }
++                }
++            };
++            IntentFilter systemFilter = new IntentFilter();
++            systemFilter.addAction(Intent.ACTION_SCREEN_ON);
++            systemFilter.addAction(Intent.ACTION_SCREEN_OFF);
++            systemFilter.addAction("android.net.wifi.WIFI_STATE_CHANGED");
++            systemFilter.addAction(TelephonyManager.ACTION_PHONE_STATE_CHANGED);
++            systemFilter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
++            if (Build.VERSION.SDK_INT >= 33) {
++                context.registerReceiver(alarmReceiver, new IntentFilter(ENTRY_ACTION), null,
++                        FreezerHandler.handler, Context.RECEIVER_NOT_EXPORTED);
++                context.registerReceiver(systemReceiver, systemFilter, null,
++                        FreezerHandler.handler, Context.RECEIVER_EXPORTED);
++            } else {
++                context.registerReceiver(alarmReceiver, new IntentFilter(ENTRY_ACTION),
++                        "android.permission.DEVICE_POWER", FreezerHandler.handler);
++                context.registerReceiver(systemReceiver, systemFilter, null, FreezerHandler.handler);
++            }
++            observer = new ContentObserver(FreezerHandler.handler) {
++                @Override public void onChange(boolean selfChange) { evaluate(); }
++
++                @Override public void onChange(boolean selfChange, Uri uri) {
++                    // Observe the global prefix for mobile_data<subscription id>, but ignore other settings.
++                    if (OfflineSleepSignals.affectsEligibility(uri == null ? null : uri.getLastPathSegment()))
++                        evaluate();
++                }
++            };
++            context.getContentResolver().registerContentObserver(Settings.Global.CONTENT_URI, true, observer);
++            observedTuning.set(OfflineSleepSignals.Tuning.from(GlobalVars.globalSettings));
++            FreezerHandler.handler.post(OfflineSleepService::evaluate);
++        } catch (Throwable e) {
++            Log.e("离线息屏模式初始化失败", e);
++            stopForHotReload();
++        }
++    }
++
++    /** Only deep-sleep settings affect this overlay; other config saves need not rescan. */
++    public static void refresh() {
++        if (context == null) return;
++        OfflineSleepSignals.Tuning next = OfflineSleepSignals.Tuning.from(GlobalVars.globalSettings);
++        if (next.equals(observedTuning.getAndSet(next)) || !settingsQueued.compareAndSet(false, true)) return;
++        if (!FreezerHandler.handler.post(settingsRefresh)) settingsQueued.set(false);
++    }
++
++    /** New records are batched, but never delay screen/network/call handling or the entry alarm. */
++    public static void onAppInventoryChanged() {
++        if (!active || !inventoryQueued.compareAndSet(false, true)) return;
++        if (!FreezerHandler.handler.postDelayed(inventoryRefresh, INVENTORY_COALESCE_MS)) inventoryQueued.set(false);
++    }
++
++    private static synchronized void refreshInventory() {
++        if (active && context != null) rebuildProtection(
++                OfflineSleepSignals.Tuning.from(GlobalVars.globalSettings).whitelist(), false);
++    }
++
++    private static synchronized void evaluate() {
++        OfflineSleepSignals.Tuning settings = OfflineSleepSignals.Tuning.from(GlobalVars.globalSettings);
++        if (!eligible(settings)) {
++            interruptEntry();
++            return;
++        }
++        long now = SystemClock.elapsedRealtime();
++        long decision = entry.update(true, now, settings.delaySeconds());
++        if (decision == OfflineSleepEntrySchedule.ENTER) {
++            cancelEntryAlarm();
++            transition(true, settings.whitelist(), settings.disableBluetooth());
++        } else if (decision >= 0) {
++            scheduleEntry(decision, now);
++        } else if (active) {
++            setBluetoothControl(settings.disableBluetooth());
++            if (!appliedWhitelist.equals(settings.whitelist())) rebuildProtection(settings.whitelist(), false);
++        }
++    }
++
++    private static synchronized void onEntryAlarm(long deadline) {
++        if (deadline < 0 || deadline != scheduledDeadline) return;
++        cancelEntryAlarm();
++        evaluate(); // Never trust the conditions from when the alarm was armed.
++    }
++
++    private static synchronized void interruptEntry() {
++        entry.reset();
++        cancelEntryAlarm();
++        transition(false, "", false);
++    }
++
++    private static void scheduleEntry(long deadline, long now) {
++        if (scheduledDeadline == deadline) return;
++        cancelEntryAlarm();
++        scheduledDeadline = deadline;
++        try {
++            AlarmManager alarms = context.getSystemService(AlarmManager.class);
++            if (alarms == null) throw new IllegalStateException("AlarmManager unavailable");
++            entryAlarm = PendingIntent.getBroadcast(context, 0x434952,
++                    new Intent(ENTRY_ACTION).setPackage(context.getPackageName()).putExtra(EXTRA_DEADLINE, deadline),
++                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_CANCEL_CURRENT);
++            alarms.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, deadline, entryAlarm);
++            Log.i("深度休眠计时：elapsed 截止=" + deadline);
++        } catch (Throwable e) {
++            cancelEntryAlarm();
++            scheduledDeadline = deadline;
++            FreezerHandler.handler.postDelayed(entryFallback, Math.max(0, deadline - now));
++            Log.w("深度休眠精确计时不可用，改用线程计时", e);
++        }
++    }
++
++    private static void cancelEntryAlarm() {
++        // Invalidate the callback even if the platform rejects cancellation during a hook reload.
++        PendingIntent oldAlarm = entryAlarm;
++        entryAlarm = null;
++        scheduledDeadline = OfflineSleepEntrySchedule.NONE;
++        FreezerHandler.handler.removeCallbacks(entryFallback);
++        if (oldAlarm == null || context == null) return;
++        try {
++            AlarmManager alarms = context.getSystemService(AlarmManager.class);
++            if (alarms != null) alarms.cancel(oldAlarm);
++        } catch (RuntimeException e) {
++            Log.w("深度休眠闹钟取消失败；已丢弃原计时", e);
++        }
++    }
++
++    private static boolean eligible(OfflineSleepSignals.Tuning s) {
++        if (context == null || alarmReceiver == null || !s.enabled()) return false;
++        try {
++            TelephonyManager phone = context.getSystemService(TelephonyManager.class);
++            int wifi = Settings.Global.getInt(context.getContentResolver(), "wifi_on", -1);
++            SubscriptionManager subscriptions = context.getSystemService(SubscriptionManager.class);
++            Boolean data = null;
++            if (subscriptions != null && subscriptions.getActiveSubscriptionInfoCount() == 0) {
++                // With no active SIM, the saved mobile-data toggle cannot enable cellular data.
++                data = false;
++            } else if (phone != null) {
++                data = phone.isDataEnabled();
++            }
++            boolean inCall = phone == null || phone.getCallState() != TelephonyManager.CALL_STATE_IDLE;
++            if (!inCall) {
++                try {
++                    TelecomManager telecom = context.getSystemService(TelecomManager.class);
++                    inCall = telecom != null && telecom.isInCall();
++                } catch (RuntimeException ignored) { /* Retain the telephony check on restricted ROMs. */ }
++            }
++            return OfflineSleepPolicy.shouldEnter(true, isInteractive(),
++                    wifi < 0 ? null : wifi != 0, data, inCall);
++        } catch (Throwable e) { return false; }
++    }
++
++    private static boolean isInteractive() {
++        try {
++            PowerManager pm = power;
++            return pm == null || pm.isInteractive();
++        } catch (Throwable ignored) {
++            return true; // Unknown is not eligible for additional restrictions.
++        }
++    }
++
++    public static boolean isActive() { return active; }
++
++    public static boolean restricts(AppRecord r) {
++        return r != null && !r.isSystem() && restrictsUid(r.getUid());
++    }
++
++    public static boolean restrictsUid(int uid) {
++        GlobalSettings settings = GlobalVars.globalSettings;
++        // The UID snapshot avoids package lookups from inside a PowerManagerService hook.
++        return active && settings != null && settings.offlineSleepEnabled
++                && restrictedUids.contains(uid) && !isInteractive();
++    }
++
++    private static void rebuildProtection(String whitelistText, boolean entering) {
++        OfflineSleepWhitelist white = OfflineSleepWhitelist.parse(whitelistText);
++        List<AppRecord> snapshot = AppService.getAllRecordsSnapshot();
++        Map<Integer, Set<String>> roles = new HashMap<>();
++        Set<Integer> candidates = new HashSet<>();
++        Set<Integer> protectedUids = new HashSet<>();
++        for (AppRecord r : snapshot) {
++            if (r == null) continue;
++            int userId = r.getUserId();
++            String packageName = r.getPackageName();
++            if (r.isSystem() || GlobalVars.PACKAGE_NAME.equals(packageName)
++                    || white.contains(packageName, userId)
++                    || roles.computeIfAbsent(userId, id -> OfflineSleepRoles.protectedPackages(context, id)).contains(packageName)) {
++                protectedUids.add(r.getUid());
++            } else {
++                candidates.add(r.getUid());
++            }
++        }
++        // The underlying freeze and wake-lock policies share UIDs within a profile, not across profiles.
++        candidates.removeAll(protectedUids);
++        Set<Integer> previous = restrictedUids;
++        restrictedUids = Set.copyOf(candidates);
++        appliedWhitelist = whitelistText;
++        if (!entering && previous.equals(restrictedUids)) return;
++
++        for (AppRecord r : snapshot) {
++            if (r == null) continue;
++            boolean restricted = restrictedUids.contains(r.getUid());
++            if (restricted && (entering || !previous.contains(r.getUid())) && !r.isFrozen() && !isInteractive()) {
++                owned.add(r);
++                FreezerHandler.sendTemporaryFreezeMessage(r, 0);
++            } else if (!restricted && owned.remove(r)) {
++                FreezerService.thaw(r);
++            }
++        }
++        OfflineSleepWakeLocks.refresh();
++    }
++
++    private static void setBluetoothControl(boolean enabled) {
++        if (bluetoothControlActive == enabled) return;
++        bluetoothControlActive = enabled;
++        if (enabled) OfflineBluetoothController.enter(context);
++        else OfflineBluetoothController.exit();
++    }
++
++    private static void transition(boolean enabled, String whitelist, boolean disableBluetooth) {
++        if (active == enabled) return;
++        active = enabled;
++        setBluetoothControl(enabled && disableBluetooth);
++        if (enabled) {
++            rebuildProtection(whitelist, true);
++        } else {
++            // Only thaw records targeted by this overlay; normal policy is re-evaluated.
++            for (AppRecord r : owned) {
++                FreezerService.thaw(r);
++                FreezerHandler.sendFreezeMessage(r);
++            }
++            owned.clear();
++            restrictedUids = Set.of();
++            appliedWhitelist = "";
++            OfflineSleepWakeLocks.refresh();
++        }
++        Log.i("离线息屏模式 " + (enabled ? "进入" : "退出"));
++    }
++
++    public static synchronized void stopForHotReload() {
++        if (context != null) {
++            try { if (alarmReceiver != null) context.unregisterReceiver(alarmReceiver); } catch (Throwable ignored) {}
++            try { if (systemReceiver != null) context.unregisterReceiver(systemReceiver); } catch (Throwable ignored) {}
++            try { if (observer != null) context.getContentResolver().unregisterContentObserver(observer); }
++            catch (Throwable ignored) {}
++        }
++        alarmReceiver = null;
++        systemReceiver = null;
++        observer = null;
++        FreezerHandler.handler.removeCallbacks(settingsRefresh);
++        FreezerHandler.handler.removeCallbacks(inventoryRefresh);
++        settingsQueued.set(false);
++        inventoryQueued.set(false);
++        observedTuning.set(null);
++        interruptEntry();
++        OfflineBluetoothController.finishExitForHotReload();
++        context = null;
++        power = null;
++        OfflineSleepWakeLocks.stop();
++    }
++}
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepSignals.java b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepSignals.java
+new file mode 100644
+index 0000000..063e7d7
+--- /dev/null
++++ b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepSignals.java
+@@ -0,0 +1,29 @@
++package io.github.adkimsm.cirno.services;
++
++import io.github.adkimsm.cirno.configs.settings.GlobalSettings;
++
++final class OfflineSleepSignals {
++    private static final String MOBILE_DATA = "mobile_data";
++    private OfflineSleepSignals() {}
++
++    static boolean affectsEligibility(String setting) {
++        if (setting == null || setting.equals("global")) return true; // No item-specific URI on older providers.
++        if (setting.equals("wifi_on") || setting.equals("multi_sim_data_call") || setting.equals(MOBILE_DATA))
++            return true;
++        if (!setting.startsWith(MOBILE_DATA)) return false;
++        for (int i = MOBILE_DATA.length(); i < setting.length(); i++) {
++            if (setting.charAt(i) < '0' || setting.charAt(i) > '9') return false;
++        }
++        return true;
++    }
++
++    record Tuning(boolean enabled, int delaySeconds, String whitelist, boolean disableBluetooth) {
++        static Tuning from(GlobalSettings settings) {
++            if (settings == null) return new Tuning(false, 0, "", true);
++            return new Tuning(settings.offlineSleepEnabled,
++                    GlobalSettings.normalizeOfflineSleepDelay(settings.offlineSleepDelay),
++                    settings.offlineSleepWhitelist == null ? "" : settings.offlineSleepWhitelist,
++                    settings.offlineSleepDisableBluetooth);
++        }
++    }
++}
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepWakeLockPolicy.java b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepWakeLockPolicy.java
+new file mode 100644
+index 0000000..6ec591f
+--- /dev/null
++++ b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepWakeLockPolicy.java
+@@ -0,0 +1,34 @@
++package io.github.adkimsm.cirno.services;
++
++import java.util.function.BooleanSupplier;
++
++/** Keep partial locks registered so Android can resume accounting on exit. */
++public final class OfflineSleepWakeLockPolicy {
++    private static final int LEVEL_MASK = 0xffff;
++    private static final int PARTIAL = 1;
++    private OfflineSleepWakeLockPolicy() {}
++
++    public static boolean retainRegistration(int flags, boolean restricted) {
++        return restricted && (flags & LEVEL_MASK) == PARTIAL;
++    }
++
++    public static boolean retainNativeAcquisition(Object[] args, int receiverOffset, boolean restricted) {
++        // acquireWakeLockInternal receives (token, displayId, flags, ...).
++        return retainRegistration((Integer) args[receiverOffset + 2], restricted);
++    }
++
++    static boolean shouldDisable(int flags, boolean ownerRestricted, boolean allAttributedRestricted) {
++        return retainRegistration(flags, ownerRestricted || allAttributedRestricted);
++    }
++
++    /** The native caller tracks the change between its original bit and the final policy state. */
++    public static boolean finishRestrictedNativeTransition(boolean wasDisabled, boolean platformChanged,
++            BooleanSupplier disabledAfterPlatform, Runnable disable) {
++        try {
++            if (!disabledAfterPlatform.getAsBoolean()) disable.run();
++            return !wasDisabled;
++        } catch (RuntimeException | LinkageError ignored) {
++            return platformChanged;
++        }
++    }
++}
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepWakeLocks.java b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepWakeLocks.java
+new file mode 100644
+index 0000000..e80a6ab
+--- /dev/null
++++ b/app/src/main/java/io/github/adkimsm/cirno/services/OfflineSleepWakeLocks.java
+@@ -0,0 +1,119 @@
++package io.github.adkimsm.cirno.services;
++
++import android.os.IBinder;
++import java.lang.reflect.Field;
++import java.lang.reflect.Method;
++import java.util.List;
++
++import io.github.adkimsm.cirno.log.Log;
++import io.github.adkimsm.cirno.reflect.CakeReflection;
++
++/** Uses PMS's normal disabled-state lifecycle, so existing locks can recover on exit. */
++public final class OfflineSleepWakeLocks {
++    private static final String PMS = "com.android.server.power.PowerManagerService";
++    private static volatile Object powerService;
++    // Accessed only with the native PMS monitor held.
++    private static NativeAccess nativeAccess;
++    private static boolean nativeAccessResolved;
++    public static void attach(Object service) { powerService = service; }
++    public static boolean shouldDisable(Object lock) {
++        try {
++            int flags = CakeReflection.getIntField(lock, "mFlags");
++            if (!OfflineSleepWakeLockPolicy.retainRegistration(flags, true)) return false;
++            if (OfflineSleepWakeLockPolicy.shouldDisable(flags,
++                    OfflineSleepService.restrictsUid(CakeReflection.getIntField(lock, "mOwnerUid")), false)) return true;
++            Object source = CakeReflection.getObjectField(lock, "mWorkSource");
++            if (source == null) return false;
++            int size = (Integer) CakeReflection.callMethod(source, "size");
++            if (size == 0) return false;
++            // A shared system lock is only disabled when every attributed UID is restricted.
++            for (int i = 0; i < size; i++)
++                if (!OfflineSleepService.restrictsUid((Integer) CakeReflection.callMethod(source, "get", i))) return false;
++            return OfflineSleepWakeLockPolicy.shouldDisable(flags, false, true);
++        } catch (Throwable ignored) { return false; }
++    }
++    public static void refresh() {
++        Object service = powerService;
++        if (service == null) return;
++        try {
++            Object lock = CakeReflection.getObjectField(service, "mLock");
++            synchronized (lock) {
++                // Always let Android pick the exit state and issue its normal acquire notification.
++                CakeReflection.callMethod(service, "updateWakeLockDisabledStatesLocked");
++                if (!OfflineSleepService.isActive()) return;
++                NativeAccess access = nativeAccess(service);
++                if (access == null) return;
++                boolean changed = false;
++                try {
++                    for (Object wakeLock : (List<?>) access.locks.get(service))
++                        changed |= disableRegisteredLocked(service, access, wakeLock);
++                } finally {
++                    if (changed) publishLocked(service, access);
++                }
++            }
++        } catch (Throwable e) { Log.w("离线息屏：无法刷新已有唤醒锁", e); }
++    }
++    /** An optimized OEM acquire may skip the state hook. Reconcile only its registered token. */
++    public static void reconcileAcquired(Object service, IBinder token) {
++        if (service == null || token == null) return;
++        try {
++            synchronized (CakeReflection.getObjectField(service, "mLock")) {
++                if (!OfflineSleepService.isActive()) return;
++                NativeAccess access = nativeAccess(service);
++                if (access == null || access.find == null) return;
++                Object wakeLock = access.find.invoke(service, token);
++                if (disableRegisteredLocked(service, access, wakeLock)) publishLocked(service, access);
++            }
++        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
++            Log.w("PMS wake-lock reconciliation unavailable", e);
++        }
++    }
++
++    private static NativeAccess nativeAccess(Object service) {
++        if (nativeAccessResolved) return nativeAccess;
++        nativeAccessResolved = true;
++        try {
++            ClassLoader loader = service.getClass().getClassLoader();
++            Class<?> pms = CakeReflection.findClassIfExists(PMS, loader);
++            Class<?> lock = CakeReflection.findClassIfExists(PMS + "$WakeLock", loader);
++            if (pms == null || lock == null || !pms.isInstance(service)) return null;
++            Method release = CakeReflection.findMethodExactIfExists(pms, "notifyWakeLockReleasedLocked", lock);
++            Method update = CakeReflection.findMethodExactIfExists(pms, "updatePowerStateLocked");
++            int dirtyBit = CakeReflection.getStaticIntField(pms, "DIRTY_WAKE_LOCKS");
++            if (release == null || release.getReturnType() != void.class
++                    || update == null || update.getReturnType() != void.class || dirtyBit == 0) return null;
++            Method find = CakeReflection.findMethodExactIfExists(pms, "findWakeLockLocked", IBinder.class);
++            if (find != null && find.getReturnType() != lock) find = null;
++            nativeAccess = new NativeAccess(CakeReflection.findField(pms, "mWakeLocks"),
++                    CakeReflection.findField(pms, "mDirty"), CakeReflection.findField(lock, "mDisabled"),
++                    find, release, update, dirtyBit);
++        } catch (RuntimeException | LinkageError e) {
++            Log.w("PMS wake-lock reconciliation unavailable", e);
++        }
++        return nativeAccess;
++    }
++
++    private static boolean disableRegisteredLocked(Object service, NativeAccess access, Object wakeLock)
++            throws ReflectiveOperationException {
++        if (wakeLock == null || access.disabled.getBoolean(wakeLock) || !shouldDisable(wakeLock)) return false;
++        access.disabled.setBoolean(wakeLock, true);
++        try {
++            // Same ordering as PMS's normal state loop. It only releases accounted locks.
++            access.release.invoke(service, wakeLock);
++        } catch (ReflectiveOperationException | RuntimeException e) {
++            access.disabled.setBoolean(wakeLock, false);
++            throw e;
++        }
++        return true;
++    }
++
++    private static void publishLocked(Object service, NativeAccess access) throws ReflectiveOperationException {
++        access.dirty.setInt(service, access.dirty.getInt(service) | access.dirtyBit);
++        access.update.invoke(service);
++    }
++
++    private record NativeAccess(Field locks, Field dirty, Field disabled, Method find,
++                                Method release, Method update, int dirtyBit) {}
++
++    public static void stop() { refresh(); powerService = null; }
++}
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/threads/FreezerHandler.java b/app/src/main/java/io/github/adkimsm/cirno/threads/FreezerHandler.java
+index ac18fc9..f906e45 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/threads/FreezerHandler.java
++++ b/app/src/main/java/io/github/adkimsm/cirno/threads/FreezerHandler.java
+@@ -112,6 +112,7 @@ public class FreezerHandler {
+             return;
+         boolean posted = handler.post(() -> {
+             if (appRecord.getAppState() == expectedState
++                    && !io.github.adkimsm.cirno.services.OfflineSleepService.restricts(appRecord)
+                     && io.github.adkimsm.cirno.services.AudioPlaybackEvidence.isCurrentActive(
+                             appRecord, expectedState, evidenceRevision)) {
+                 long generation = io.github.adkimsm.cirno.services.AudioPlaybackEvidence
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/ui/core/feature/AboutFeature.kt b/app/src/main/java/io/github/adkimsm/cirno/ui/core/feature/AboutFeature.kt
+index e2d7ca7..a2e2ba9 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/ui/core/feature/AboutFeature.kt
++++ b/app/src/main/java/io/github/adkimsm/cirno/ui/core/feature/AboutFeature.kt
+@@ -3,7 +3,6 @@ package io.github.adkimsm.cirno.ui.core.feature
+ import android.content.Context
+ import androidx.annotation.StringRes
+ import androidx.compose.ui.platform.UriHandler
+-import io.github.adkimsm.cirno.BuildConfig
+ import io.github.adkimsm.cirno.R
+ import io.github.adkimsm.cirno.ui.core.dialog.openDocsUrl
+ 
+@@ -39,11 +38,4 @@ object AboutLinks {
+         AboutLinkItem(AboutLinkKind.GithubSource, R.string.about_github_source, "https://github.com/Adkimsm/Cirno"),
+         AboutLinkItem(AboutLinkKind.OriginalProject, R.string.about_original_project, "https://github.com/Freezer-Team/Cirno"),
+     )
+-
+-    fun versionBadge(): String =
+-        "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}-${BuildConfig.BUILD_TIME})"
+-
+-    fun miuixVersionText(): String =
+-        "${BuildConfig.VERSION_NAME}.${BuildConfig.VERSION_CODE}." +
+-            if (BuildConfig.BUILD_TYPE == "debug" || BuildConfig.DEBUG) "1" else "0"
+ }
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/ui/core/feature/InfoFeature.kt b/app/src/main/java/io/github/adkimsm/cirno/ui/core/feature/InfoFeature.kt
+index 72dc981..bb08c81 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/ui/core/feature/InfoFeature.kt
++++ b/app/src/main/java/io/github/adkimsm/cirno/ui/core/feature/InfoFeature.kt
+@@ -193,7 +193,7 @@ fun buildInfoDeviceSummary(
+         unknown
+     }
+     return InfoDeviceSummary(
+-        managerVersion = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}-${BuildConfig.BUILD_TIME})",
++        managerVersion = BuildConfig.VERSION_NAME,
+         hookType = if (working && hookType != null) hookType else unknown,
+         androidVersion = androidVersion,
+         xposedVersion = xposedVersion,
+@@ -211,9 +211,7 @@ class InfoScreenStateHolder {
+         showUpdateDialog = false
+     }
+ 
+-    fun startUpdateCheck() {
+-        isCheckingUpdate = true
+-    }
++    fun startUpdateCheck() = Unit
+ }
+ 
+ class HotReloadStateHolder(
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/ui/core/utils/RootConfigRepository.kt b/app/src/main/java/io/github/adkimsm/cirno/ui/core/utils/RootConfigRepository.kt
+index 2252c3d..9a04e3d 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/ui/core/utils/RootConfigRepository.kt
++++ b/app/src/main/java/io/github/adkimsm/cirno/ui/core/utils/RootConfigRepository.kt
+@@ -26,7 +26,7 @@ object RootConfigRepository {
+         }
+     }
+ 
+-    private fun isLoaded(): Boolean =
++    internal fun isLoaded(): Boolean =
+         loaded && GlobalVars.globalSettings != null && GlobalVars.applicationSettings != null
+ 
+     fun loadIntoMemory(): Boolean {
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/ui/core/utils/RootConfigSaveScope.kt b/app/src/main/java/io/github/adkimsm/cirno/ui/core/utils/RootConfigSaveScope.kt
+index b07a7bc..6636467 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/ui/core/utils/RootConfigSaveScope.kt
++++ b/app/src/main/java/io/github/adkimsm/cirno/ui/core/utils/RootConfigSaveScope.kt
+@@ -1,6 +1,8 @@
+ package io.github.adkimsm.cirno.ui.core.utils
+ 
+ import io.github.adkimsm.cirno.provide.BatteryOptimizationBinder
++import io.github.adkimsm.cirno.configs.ConfigManager
++import io.github.adkimsm.cirno.configs.settings.OfflineSleepConfigPatch
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.sync.Mutex
+@@ -58,6 +60,26 @@ object RootConfigSaveScope {
+         }
+     }
+ 
++    fun saveOfflineSleepSettingAndThen(
++        field: OfflineSleepConfigPatch.Field,
++        value: Any,
++        defaultError: String,
++        onSuccess: () -> Unit,
++        onFailed: () -> Unit,
++    ) {
++        scope.launch {
++            val saved = saveMutex.withLock { ConfigManager.manager.saveOfflineSleepSettingSU(field, value) }
++            withContext(Dispatchers.Main) {
++                if (saved) {
++                    onSuccess()
++                } else {
++                    onFailed()
++                    WindowUtils.showToast(defaultError)
++                }
++            }
++        }
++    }
++
+     fun saveApplicationSettingsAndThen(
+         defaultError: String,
+         onSuccess: () -> Unit,
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/ui/core/utils/UpdateChecker.kt b/app/src/main/java/io/github/adkimsm/cirno/ui/core/utils/UpdateChecker.kt
+index 4aa0744..e3ce6df 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/ui/core/utils/UpdateChecker.kt
++++ b/app/src/main/java/io/github/adkimsm/cirno/ui/core/utils/UpdateChecker.kt
+@@ -35,48 +35,7 @@ object UpdateChecker {
+             .apply()
+     }
+ 
+-    suspend fun checkForUpdate(context: Context): UpdateResult? = withContext(Dispatchers.IO) {
+-        try {
+-            val channel = getUpdateChannel(context)
+-            val url = URL(if (channel == CHANNEL_CI) CI_CHECK_URL else CHECK_URL)
+-            val conn = url.openConnection() as HttpURLConnection
+-            conn.requestMethod = "GET"
+-            conn.connectTimeout = 10_000
+-            conn.readTimeout = 10_000
+-            conn.setRequestProperty("Accept", "application/json")
+-
+-            if (conn.responseCode != 200) {
+-                conn.disconnect()
+-                return@withContext null
+-            }
+-
+-            val body = conn.inputStream.bufferedReader().use { it.readText() }
+-            conn.disconnect()
+-
+-            val json = gson.fromJson(body, JsonObject::class.java) ?: return@withContext null
+-
+-            val versionName = json.get("versionName")?.asString ?: return@withContext null
+-            val downloadUrl = json.get("downloadUrl")?.asString ?: return@withContext null
+-            val changelog = json.get("changelog")?.asString
+-            val publishedAt = json.get("publishedAt")?.asString
+-
+-            val localVersionName = BuildConfig.VERSION_NAME
+-            val remoteVersion = if (channel == CHANNEL_CI) stripRunNumber(versionName) else versionName
+-            if (compareVersions(remoteVersion, localVersionName) <= 0) {
+-                return@withContext null
+-            }
+-
+-            UpdateResult(
+-                versionName = versionName,
+-                downloadUrl = downloadUrl,
+-                changelog = changelog,
+-                publishedAt = publishedAt
+-            )
+-        } catch (error: Exception) {
+-            Diagnostics.warnUi("ui side 更新检查失败", error)
+-            null
+-        }
+-    }
++    suspend fun checkForUpdate(context: Context): UpdateResult? = null
+ 
+     fun compareVersions(a: String, b: String): Int {
+         val aParts = a.split("-", limit = 2)
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/component/MaterialComponents.kt b/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/component/MaterialComponents.kt
+index fae223d..c175541 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/component/MaterialComponents.kt
++++ b/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/component/MaterialComponents.kt
+@@ -86,6 +86,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
+ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.semantics.Role
++import androidx.compose.ui.semantics.contentDescription
+ import androidx.compose.ui.semantics.role
+ import androidx.compose.ui.semantics.semantics
+ import androidx.compose.ui.semantics.toggleableState
+@@ -355,9 +356,10 @@ class MaterialSegmentedScope {
+ fun MaterialSettingsSection(
+     title: String? = null,
+     modifier: Modifier = Modifier,
+-    content: MaterialSegmentedScope.() -> Unit,
++    content: @Composable MaterialSegmentedScope.() -> Unit,
+ ) {
+-    val scope = MaterialSegmentedScope().apply(content)
++    val scope = MaterialSegmentedScope()
++    scope.content()
+     if (scope.items.isEmpty()) return
+ 
+     Column(modifier = modifier.fillMaxWidth()) {
+@@ -385,6 +387,7 @@ fun MaterialSegmentedScope.MaterialSwitchItem(
+     summary: String?,
+     checked: Boolean,
+     enabled: Boolean = true,
++    accessibilityLabel: String? = null,
+     onCheckedChange: (Boolean) -> Unit,
+ ) {
+     item { index, count ->
+@@ -394,6 +397,7 @@ fun MaterialSegmentedScope.MaterialSwitchItem(
+             modifier = Modifier.semantics {
+                 role = Role.Switch
+                 toggleableState = ToggleableState(checked)
++                if (accessibilityLabel != null) contentDescription = accessibilityLabel
+             },
+             enabled = enabled,
+             verticalAlignment = Alignment.CenterVertically,
+@@ -449,6 +453,7 @@ fun MaterialSegmentedScope.MaterialSliderItem(
+     value: Float,
+     valueRange: ClosedFloatingPointRange<Float>,
+     steps: Int,
++    enabled: Boolean = true,
+     onValueChange: (Float) -> Unit,
+     onValueFinished: () -> Unit,
+ ) {
+@@ -462,6 +467,7 @@ fun MaterialSegmentedScope.MaterialSliderItem(
+             }
+         }
+         SegmentedListItem(
++            enabled = enabled,
+             shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
+             verticalAlignment = Alignment.CenterVertically,
+             colors = materialSegmentedListItemColors(),
+@@ -489,6 +495,7 @@ fun MaterialSegmentedScope.MaterialSliderItem(
+                     Spacer(modifier = Modifier.height(6.dp))
+                     Slider(
+                         state = sliderState,
++                        enabled = enabled,
+                         onValueChange = { next ->
+                             sliderState.value = next
+                             onValueChange(next)
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/page/MaterialAboutPage.kt b/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/page/MaterialAboutPage.kt
+index 0dd7c4a..2c566c6 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/page/MaterialAboutPage.kt
++++ b/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/page/MaterialAboutPage.kt
+@@ -44,7 +44,6 @@ import io.github.adkimsm.cirno.ui.style.material.component.MaterialActionItem
+ import io.github.adkimsm.cirno.ui.style.material.component.MaterialPageScaffold
+ import io.github.adkimsm.cirno.ui.style.material.component.MaterialSettingsSection
+ import io.github.adkimsm.cirno.ui.style.material.component.MaterialSurfaceCard
+-import io.github.adkimsm.cirno.ui.style.material.component.MaterialTonalPill
+ 
+ @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+ @Composable
+@@ -99,7 +98,12 @@ fun MaterialAboutPage(
+                         color = MaterialTheme.colorScheme.onSurface,
+                     )
+                     Spacer(modifier = Modifier.height(8.dp))
+-                    MaterialTonalPill(text = AboutLinks.versionBadge())
++                    Text(
++                        text = stringResource(R.string.about_deep_sleep_origin),
++                        style = MaterialTheme.typography.bodyMedium,
++                        color = MaterialTheme.colorScheme.onSurfaceVariant,
++                        textAlign = TextAlign.Center,
++                    )
+                     Spacer(modifier = Modifier.height(12.dp))
+                     Text(
+                         text = stringResource(R.string.app_description),
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/page/MaterialApplicationHome.kt b/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/page/MaterialApplicationHome.kt
+index 3f19a58..bf37aaa 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/page/MaterialApplicationHome.kt
++++ b/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/page/MaterialApplicationHome.kt
+@@ -37,6 +37,7 @@ import androidx.compose.ui.res.stringArrayResource
+ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.unit.dp
+ import io.github.adkimsm.cirno.R
++import io.github.adkimsm.cirno.ui.page.MaterialOfflineSleepWhitelistToggle
+ import io.github.adkimsm.cirno.configs.checkers.AppConfigs
+ import io.github.adkimsm.cirno.ui.core.feature.AppConfigOomAdjDialogHost
+ import io.github.adkimsm.cirno.ui.core.feature.AppConfigTarget
+@@ -116,6 +117,7 @@ fun MaterialApplicationHome(
+                     ) {
+                         holder.onWhiteChanged(it)
+                     }
++                    MaterialOfflineSleepWhitelistToggle(target.appName, target.packageName, target.userId)
+                 }
+ 
+                 if (holder.isSystemApp == false && holder.batteryOptimizationTakeoverEnabled) {
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/page/MaterialSettingsPage.kt b/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/page/MaterialSettingsPage.kt
+index 88c78c5..18924c9 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/page/MaterialSettingsPage.kt
++++ b/app/src/main/java/io/github/adkimsm/cirno/ui/style/material/page/MaterialSettingsPage.kt
+@@ -39,6 +39,7 @@ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.unit.dp
+ import io.github.adkimsm.cirno.BuildConfig
+ import io.github.adkimsm.cirno.R
++import io.github.adkimsm.cirno.ui.page.MaterialOfflineSleepSettings
+ import io.github.adkimsm.cirno.ui.core.feature.NETWORK_SPEED_THRESHOLD_MAX
+ import io.github.adkimsm.cirno.ui.core.feature.NETWORK_SPEED_THRESHOLD_MIN
+ import io.github.adkimsm.cirno.ui.core.feature.formatSpeedThreshold
+@@ -111,13 +112,14 @@ fun MaterialSettingsPage(
+ 
+     MaterialPageScaffold(
+         title = stringResource(R.string.settings),
+-        subtitle = "v${BuildConfig.VERSION_NAME}",
++        subtitle = BuildConfig.VERSION_NAME,
+         padding = padding,
+         verticalArrangement = Arrangement.spacedBy(16.dp),
+     ) {
+         if (active) {
+             item(key = "freeze_group") {
+                 MaterialSettingsSection(title = freezeGroupTitle) {
++                    MaterialOfflineSleepSettings()
+                     MaterialDropdownItem(
+                         icon = Icons.Rounded.AcUnit,
+                         title = freezerModeTitle,
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/MiuixAboutPage.kt b/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/MiuixAboutPage.kt
+index 3009c7d..9837ad5 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/MiuixAboutPage.kt
++++ b/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/MiuixAboutPage.kt
+@@ -370,7 +370,7 @@ private fun AboutContent(
+                         versionCodeY = y + size.height
+                     },
+                 color = colorScheme.onSurfaceVariantSummary,
+-                text = AboutLinks.miuixVersionText(),
++                text = stringResource(R.string.about_deep_sleep_origin),
+                 fontSize = 14.sp,
+                 textAlign = TextAlign.Center,
+             )
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/MiuixApplicationHome.kt b/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/MiuixApplicationHome.kt
+index 2e80327..727a37b 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/MiuixApplicationHome.kt
++++ b/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/MiuixApplicationHome.kt
+@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.unit.dp
+ import io.github.adkimsm.cirno.R
++import io.github.adkimsm.cirno.ui.page.OfflineSleepWhitelistToggle
+ import io.github.adkimsm.cirno.configs.checkers.AppConfigs
+ import io.github.adkimsm.cirno.ui.core.feature.AppConfigOomAdjDialogHost
+ import io.github.adkimsm.cirno.ui.core.feature.AppConfigTarget
+@@ -122,6 +123,7 @@ fun MiuixApplicationHome(
+                                         enabled = !holder.isBuiltinWhitelistApp && !holder.whitelistOrOngoingNotificationUpdating,
+                                         onCheckedChange = { holder.onWhiteChanged(it) },
+                                     )
++                                    OfflineSleepWhitelistToggle(target.appName, target.packageName, target.userId)
+                                 }
+ 
+                                 if (holder.isSystemApp == false && holder.batteryOptimizationTakeoverEnabled) {
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/MiuixSettingsPage.kt b/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/MiuixSettingsPage.kt
+index 471c9eb..7603f6d 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/MiuixSettingsPage.kt
++++ b/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/MiuixSettingsPage.kt
+@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.unit.dp
+ import io.github.adkimsm.cirno.R
++import io.github.adkimsm.cirno.ui.page.OfflineSleepSettings
+ import io.github.adkimsm.cirno.ui.core.feature.NETWORK_SPEED_THRESHOLD_MAX
+ import io.github.adkimsm.cirno.ui.core.feature.NETWORK_SPEED_THRESHOLD_MIN
+ import io.github.adkimsm.cirno.ui.core.feature.formatSpeedThreshold
+@@ -153,6 +154,7 @@ private fun MiuixSettingsContent(
+                 item {
+                     SmallTitle(text = stringResource(R.string.settings_freeze_group))
+                     CirnoCard(modifier = Modifier.padding(12.dp)) {
++                        OfflineSleepSettings()
+                         OverlayDropdownPreference(
+                             title = stringResource(R.string.freezer_mode),
+                             items = lists.freezerModeItems,
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/OfflineSleepSettings.kt b/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/OfflineSleepSettings.kt
+new file mode 100644
+index 0000000..e3e69dd
+--- /dev/null
++++ b/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/OfflineSleepSettings.kt
+@@ -0,0 +1,173 @@
++package io.github.adkimsm.cirno.ui.page
++
++import androidx.compose.foundation.layout.padding
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.outlined.Security
++import androidx.compose.material.icons.outlined.Timer
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableFloatStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.semantics.contentDescription
++import androidx.compose.ui.semantics.semantics
++import androidx.compose.ui.unit.dp
++import kotlin.math.roundToInt
++import io.github.adkimsm.cirno.R
++import io.github.adkimsm.cirno.configs.settings.GlobalSettings
++import io.github.adkimsm.cirno.configs.settings.OfflineSleepConfigPatch
++import io.github.adkimsm.cirno.ui.style.material.component.MaterialSegmentedScope
++import io.github.adkimsm.cirno.ui.style.material.component.MaterialSliderItem
++import io.github.adkimsm.cirno.ui.style.material.component.MaterialSwitchItem
++import top.yukonga.miuix.kmp.basic.Slider
++import top.yukonga.miuix.kmp.basic.Text
++import top.yukonga.miuix.kmp.preference.SwitchPreference
++
++private const val MAX_MINUTES = GlobalSettings.MAX_OFFLINE_SLEEP_DELAY_MINUTES
++private const val SLIDER_STEPS = MAX_MINUTES - 1
++
++@Composable
++internal fun OfflineSleepSettings() {
++    OfflineSleepSettingsContent(
++        switchRow = { title, summary, checked, enabled, change ->
++            SwitchPreference(
++                title = title, summary = summary, checked = checked, enabled = enabled, onCheckedChange = change,
++            )
++        },
++        delayRow = { title, valueText, value, enabled, change, finish ->
++            Text(text = "$title | $valueText", modifier = Modifier.padding(17.dp))
++            Slider(
++                value = value,
++                enabled = enabled,
++                onValueChange = change,
++                onValueChangeFinished = finish,
++                valueRange = 0f..MAX_MINUTES.toFloat(),
++                steps = SLIDER_STEPS,
++                modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp),
++            )
++        },
++    )
++}
++
++@Composable
++internal fun MaterialSegmentedScope.MaterialOfflineSleepSettings() {
++    OfflineSleepSettingsContent(
++        switchRow = { title, summary, checked, enabled, change ->
++            MaterialSwitchItem(
++                icon = Icons.Outlined.Security,
++                title = title, summary = summary, checked = checked, enabled = enabled, onCheckedChange = change,
++            )
++        },
++        delayRow = { title, valueText, value, enabled, change, finish ->
++            MaterialSliderItem(
++                icon = Icons.Outlined.Timer,
++                title = title,
++                valueText = valueText,
++                value = value,
++                valueRange = 0f..MAX_MINUTES.toFloat(),
++                steps = SLIDER_STEPS,
++                enabled = enabled,
++                onValueChange = change,
++                onValueFinished = finish,
++            )
++        },
++    )
++}
++
++@Composable
++private fun OfflineSleepSettingsContent(
++    switchRow: @Composable (String, String?, Boolean, Boolean, (Boolean) -> Unit) -> Unit,
++    delayRow: @Composable (String, String, Float, Boolean, (Float) -> Unit, () -> Unit) -> Unit,
++) {
++    val settings = rememberOfflineSleepSettings()
++    val editable = settings.available && !OfflineSleepUiPreferences.saving
++    val saveError = stringResource(R.string.deep_sleep_save_failed)
++    var minutes by remember(settings.entryDelay, OfflineSleepUiPreferences.revision) {
++        mutableFloatStateOf((GlobalSettings.normalizeOfflineSleepDelay(settings.entryDelay) / 60).toFloat())
++    }
++    switchRow(
++        stringResource(R.string.deep_sleep_title),
++        stringResource(R.string.deep_sleep_summary),
++        settings.enabled,
++        editable,
++    ) { enabled ->
++        OfflineSleepUiPreferences.save(OfflineSleepConfigPatch.Field.ENABLED, saveError, enabled, { it.offlineSleepEnabled }) { config, value ->
++            config.offlineSleepEnabled = value
++        }
++    }
++    switchRow(
++        stringResource(R.string.deep_sleep_disable_bluetooth),
++        null,
++        settings.disableBluetooth,
++        editable && settings.enabled,
++    ) { disabledInSleep ->
++        OfflineSleepUiPreferences.save(OfflineSleepConfigPatch.Field.DISABLE_BLUETOOTH, saveError, disabledInSleep, { it.offlineSleepDisableBluetooth }) { config, value ->
++            config.offlineSleepDisableBluetooth = value
++        }
++    }
++    delayRow(
++        stringResource(R.string.deep_sleep_entry_delay),
++        stringResource(R.string.deep_sleep_minutes, minutes.roundToInt()),
++        minutes,
++        editable,
++        { minutes = it.roundToInt().coerceIn(0, MAX_MINUTES).toFloat() },
++    ) {
++        OfflineSleepUiPreferences.save(OfflineSleepConfigPatch.Field.DELAY_SECONDS, saveError, minutes.roundToInt() * 60, { it.offlineSleepDelay }) { config, delay ->
++            config.offlineSleepDelay = delay
++        }
++    }
++}
++
++@Composable
++internal fun OfflineSleepWhitelistToggle(appName: String, packageName: String, userId: Int) {
++    OfflineSleepWhitelistRow(appName, packageName, userId) { title, summary, checked, enabled, label, change ->
++        SwitchPreference(
++            title = title,
++            summary = summary,
++            checked = checked,
++            enabled = enabled,
++            modifier = Modifier.semantics { contentDescription = label },
++            onCheckedChange = change,
++        )
++    }
++}
++
++@Composable
++internal fun MaterialSegmentedScope.MaterialOfflineSleepWhitelistToggle(
++    appName: String,
++    packageName: String,
++    userId: Int,
++) {
++    OfflineSleepWhitelistRow(appName, packageName, userId) { title, summary, checked, enabled, label, change ->
++        MaterialSwitchItem(
++            icon = Icons.Outlined.Security,
++            title = title,
++            summary = summary,
++            checked = checked,
++            enabled = enabled,
++            accessibilityLabel = label,
++            onCheckedChange = change,
++        )
++    }
++}
++
++@Composable
++private fun OfflineSleepWhitelistRow(
++    appName: String,
++    packageName: String,
++    userId: Int,
++    row: @Composable (String, String?, Boolean, Boolean, String, (Boolean) -> Unit) -> Unit,
++) {
++    val settings = rememberOfflineSleepSettings(userId)
++    val protected = packageName in settings.automaticallyExempt
++    val saveError = stringResource(R.string.deep_sleep_whitelist_save_failed)
++    row(
++        stringResource(R.string.deep_sleep_whitelist),
++        if (protected) stringResource(R.string.deep_sleep_builtin_exempt) else null,
++        protected || settings.whitelist.contains(packageName, userId),
++        settings.available && !protected && !OfflineSleepUiPreferences.saving,
++        stringResource(R.string.deep_sleep_app_exemption_a11y, appName),
++    ) { OfflineSleepUiPreferences.setExempt(packageName, userId, it, saveError) }
++}
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/OfflineSleepUiPreferences.kt b/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/OfflineSleepUiPreferences.kt
+new file mode 100644
+index 0000000..171ed3f
+--- /dev/null
++++ b/app/src/main/java/io/github/adkimsm/cirno/ui/style/miuix/page/OfflineSleepUiPreferences.kt
+@@ -0,0 +1,90 @@
++package io.github.adkimsm.cirno.ui.page
++
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableIntStateOf
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.platform.LocalContext
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import io.github.adkimsm.cirno.GlobalVars
++import io.github.adkimsm.cirno.configs.settings.GlobalSettings
++import io.github.adkimsm.cirno.configs.settings.OfflineSleepConfigPatch
++import io.github.adkimsm.cirno.configs.settings.OfflineSleepWhitelist
++import io.github.adkimsm.cirno.services.OfflineSleepRoles
++import io.github.adkimsm.cirno.ui.core.utils.AppListRepository
++import io.github.adkimsm.cirno.ui.core.utils.RootConfigRepository
++import io.github.adkimsm.cirno.ui.core.utils.RootConfigSaveScope
++
++internal data class OfflineSleepUiSettings(
++    val available: Boolean,
++    val enabled: Boolean,
++    val entryDelay: Int,
++    val disableBluetooth: Boolean,
++    val whitelist: OfflineSleepWhitelist,
++    val automaticallyExempt: Set<String>,
++)
++
++@Composable
++internal fun rememberOfflineSleepSettings(userId: Int? = null): OfflineSleepUiSettings {
++    val revision by AppListRepository.configRevision.collectAsStateWithLifecycle()
++    val context = LocalContext.current
++    val settings = GlobalVars.globalSettings
++    val automaticallyExempt = remember(context, revision, userId) {
++        if (userId == null) emptySet() else OfflineSleepRoles.knownProtectedPackages(context, userId)
++    }
++    return remember(settings, revision, OfflineSleepUiPreferences.revision, automaticallyExempt) {
++        val value = settings ?: GlobalSettings()
++        OfflineSleepUiSettings(
++            available = RootConfigRepository.isLoaded(),
++            enabled = value.offlineSleepEnabled,
++            entryDelay = value.offlineSleepDelay,
++            disableBluetooth = value.offlineSleepDisableBluetooth,
++            whitelist = OfflineSleepWhitelist.parse(value.offlineSleepWhitelist),
++            automaticallyExempt = automaticallyExempt,
++        )
++    }
++}
++
++/** Commit only the edited disk key, then publish it to the UI. */
++internal object OfflineSleepUiPreferences {
++    var saving by mutableStateOf(false)
++        private set
++    var revision by mutableIntStateOf(0)
++        private set
++
++    fun <T : Any> save(
++        field: OfflineSleepConfigPatch.Field,
++        errorText: String,
++        value: T,
++        read: (GlobalSettings) -> T,
++        write: (GlobalSettings, T) -> Unit,
++    ) {
++        val settings = GlobalVars.globalSettings ?: return
++        if (saving || !RootConfigRepository.isLoaded() || read(settings) == value) return
++
++        saving = true
++        RootConfigSaveScope.saveOfflineSleepSettingAndThen(
++            field = field,
++            value = value,
++            defaultError = errorText,
++            onSuccess = {
++                if (GlobalVars.globalSettings === settings) write(settings, value)
++                revision++
++                saving = false
++            },
++            onFailed = {
++                revision++
++                saving = false
++            },
++        )
++    }
++
++    fun setExempt(packageName: String, userId: Int, exempt: Boolean, errorText: String) {
++        val value = OfflineSleepWhitelist.setExempt(GlobalVars.globalSettings?.offlineSleepWhitelist, packageName, userId, exempt)
++        save(OfflineSleepConfigPatch.Field.WHITELIST, errorText, value, { it.offlineSleepWhitelist }) { settings, entries ->
++            settings.offlineSleepWhitelist = entries
++        }
++    }
++}
+diff --git a/app/src/main/java/io/github/adkimsm/cirno/utils/FreezeExemptionChecker.java b/app/src/main/java/io/github/adkimsm/cirno/utils/FreezeExemptionChecker.java
+index f47bcf4..612ae49 100644
+--- a/app/src/main/java/io/github/adkimsm/cirno/utils/FreezeExemptionChecker.java
++++ b/app/src/main/java/io/github/adkimsm/cirno/utils/FreezeExemptionChecker.java
+@@ -30,6 +30,7 @@ public class FreezeExemptionChecker {
+         AppState appState = appRecord.getAppState();
+         String pkg = appRecord.getPackageName();
+         int userId = appRecord.getUserId();
++        if (io.github.adkimsm.cirno.services.OfflineSleepService.restricts(appRecord)) return null;
+ 
+         if (appState != null && appState.isWaitingNotification()) {
+             return FreezeExemption.WAITING_PUSH_RESPONSE;
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index bf4d81c..c96214c 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -91,6 +91,7 @@
+   <string name="system_not_flagged_but_frozen">Cirno 已正确执行冻结操作，但系统尚未处理该状态</string>
+   <string name="about">关于</string>
+   <string name="home_about_freezer">关于 Cirno</string>
++  <string name="about_deep_sleep_origin">基于 Cirno 9-202612311005版本，新增深度睡眠功能</string>
+   <string name="about_docs">查看使用文档</string>
+   <string name="about_github_source">在 GitHub 查看源码</string>
+   <string name="about_telegram_channel">加入我们的 Telegram 频道</string>
+@@ -236,4 +237,14 @@
+   <string name="welcome_doc_message">欢迎使用 Cirno。开始使用前，请先阅读在线文档（cirno.bot.cd），了解安装配置与常见问题。</string>
+   <string name="welcome_doc_open">打开文档</string>
+   <string name="welcome_doc_open_failed">无法打开浏览器，请手动访问 %1$s</string>
++  <string name="deep_sleep_title">深度休眠</string>
++  <string name="deep_sleep_disable_bluetooth">休眠时关闭蓝牙</string>
++  <string name="deep_sleep_summary">息屏且 Wi‑Fi 和移动数据均关闭后，按设定时间进入深度休眠。</string>
++  <string name="deep_sleep_entry_delay">休眠延迟</string>
++  <string name="deep_sleep_minutes">%1$d 分钟</string>
++  <string name="deep_sleep_whitelist">深度睡眠白名单</string>
++  <string name="deep_sleep_builtin_exempt">系统已豁免深度休眠</string>
++  <string name="deep_sleep_app_exemption_a11y">让 %1$s 不受深度休眠限制</string>
++  <string name="deep_sleep_save_failed">保存深度休眠设置失败</string>
++  <string name="deep_sleep_whitelist_save_failed">保存深度休眠白名单失败</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index b5627ab..aede413 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1,4 +1,4 @@
+-﻿<?xml version="1.0" encoding="utf-8"?>
++<?xml version="1.0" encoding="utf-8"?>
+ <resources>
+   <string name="app_name" translatable="false">Cirno</string>
+   <string name="app_description">Third-party Android Freezer, Frozen applications in the background to improve device smoothness</string>
+@@ -91,6 +91,7 @@
+   <string name="system_not_flagged_but_frozen">Cirno has executed the freeze operation correctly, but the system has not processed it</string>
+   <string name="about">About</string>
+   <string name="home_about_freezer">About Cirno</string>
++  <string name="about_deep_sleep_origin">Based on Cirno 9-202612311005 with deep sleep added</string>
+   <string name="about_docs">View documentation</string>
+   <string name="about_github_source">View source on GitHub</string>
+   <string name="about_telegram_channel">Join our Telegram channel</string>
+@@ -236,4 +237,14 @@
+   <string name="welcome_doc_message">Welcome to Cirno. Before getting started, please read the online documentation (cirno.bot.cd) to learn about setup and common questions.</string>
+   <string name="welcome_doc_open">Open documentation</string>
+   <string name="welcome_doc_open_failed">Unable to open browser. Please visit %1$s manually.</string>
++  <string name="deep_sleep_title">Deep sleep</string>
++  <string name="deep_sleep_disable_bluetooth">Turn off Bluetooth during deep sleep</string>
++  <string name="deep_sleep_summary">When the screen is off and both Wi-Fi and mobile data are off, enter deep sleep after the configured delay.</string>
++  <string name="deep_sleep_entry_delay">Sleep delay</string>
++  <string name="deep_sleep_minutes">%1$d min</string>
++  <string name="deep_sleep_whitelist">Deep sleep allowlist</string>
++  <string name="deep_sleep_builtin_exempt">Automatically exempt from deep sleep</string>
++  <string name="deep_sleep_app_exemption_a11y">Exempt %1$s from deep sleep</string>
++  <string name="deep_sleep_save_failed">Could not save deep sleep settings</string>
++  <string name="deep_sleep_whitelist_save_failed">Could not save the deep sleep allowlist</string>
+ </resources>
+diff --git a/app/src/test/java/io/github/adkimsm/cirno/services/OfflineBluetoothOwnershipTest.java b/app/src/test/java/io/github/adkimsm/cirno/services/OfflineBluetoothOwnershipTest.java
+new file mode 100644
+index 0000000..197f58d
+--- /dev/null
++++ b/app/src/test/java/io/github/adkimsm/cirno/services/OfflineBluetoothOwnershipTest.java
+@@ -0,0 +1,95 @@
++package io.github.adkimsm.cirno.services;
++
++import org.junit.Test;
++import static org.junit.Assert.*;
++import static io.github.adkimsm.cirno.services.OfflineBluetoothOwnership.State.*;
++import static io.github.adkimsm.cirno.services.OfflineBluetoothOwnership.Action.*;
++
++public class OfflineBluetoothOwnershipTest {
++    @Test public void originallyOffIsNeverEnabledOnExit() {
++        var p = new OfflineBluetoothOwnership();
++        assertEquals(NONE, p.enter(OFF));
++        assertEquals(NONE, p.exit(OFF));
++    }
++    @Test public void successfulShutdownIsRestored() {
++        var p = new OfflineBluetoothOwnership();
++        assertEquals(DISABLE, p.enter(ON));
++        assertEquals(NONE, p.changed(OFF));
++        assertEquals(ENABLE, p.exit(OFF));
++        assertEquals(NONE, p.exit(OFF));
++    }
++    @Test public void exitDuringAsynchronousShutdownRestoresOnceOff() {
++        var p = new OfflineBluetoothOwnership();
++        p.enter(ON);
++        assertEquals(NONE, p.exit(TURNING_OFF));
++        assertEquals(ENABLE, p.changed(OFF));
++        assertEquals(NONE, p.changed(OFF));
++    }
++    @Test public void manualOnAndFailedRequestsDoNotOwnTheRadio() {
++        var p = new OfflineBluetoothOwnership();
++        p.enter(ON);
++        p.changed(ON);
++        assertEquals(NONE, p.exit(OFF));
++        p.enter(ON);
++        p.disableFailed();
++        assertEquals(NONE, p.exit(OFF));
++    }
++    @Test public void exitBeforeSystemAcknowledgesDisableStillRestoresOnceOff() {
++        var p = new OfflineBluetoothOwnership();
++        assertEquals(DISABLE, p.enter(ON));
++        assertEquals(NONE, p.exit(ON));
++        assertEquals(NONE, p.changed(TURNING_OFF));
++        assertEquals(ENABLE, p.changed(OFF));
++        assertEquals(NONE, p.changed(OFF));
++    }
++    @Test public void quickReentryDefersOutstandingRestoreUntilFinalExit() {
++        var p = new OfflineBluetoothOwnership();
++        assertEquals(DISABLE, p.enter(ON));
++        assertEquals(NONE, p.exit(TURNING_OFF));
++        assertEquals(NONE, p.enter(TURNING_OFF));
++        assertEquals(NONE, p.changed(OFF));
++        assertEquals(ENABLE, p.exit(OFF));
++    }
++    @Test public void hookStopHandsAFinalPendingRestoreToBluetooth() {
++        var p = new OfflineBluetoothOwnership();
++        assertEquals(NONE, p.finishExitForHotReload(OFF));
++        p.enter(ON);
++        p.exit(TURNING_OFF);
++        assertEquals(ENABLE, p.finishExitForHotReload(TURNING_OFF));
++        assertEquals(NONE, p.changed(OFF));
++    }
++    @Test public void hotReloadCanReconcileACompletedShutdownWithoutReceiver() {
++        var p = new OfflineBluetoothOwnership();
++        p.enter(ON);
++        p.exit(TURNING_OFF);
++        assertEquals(ENABLE, p.reconcileExit(OFF));
++        assertEquals(NONE, p.reconcileExit(OFF));
++        p.enter(ON);
++        p.exit(ON);
++        assertEquals(NONE, p.reconcileExit(ON));
++        assertEquals(NONE, p.changed(OFF));
++    }
++    @Test public void reentryWhileOldRestoreTurnsOnRequestsDisableOnceWhenReady() {
++        var p = new OfflineBluetoothOwnership();
++        assertEquals(DISABLE, p.enter(ON));
++        assertEquals(ENABLE, p.exit(OFF));
++        assertEquals(NONE, p.enter(TURNING_ON));
++        assertEquals(NONE, p.changed(TURNING_ON));
++        assertEquals(DISABLE, p.changed(ON));
++        assertEquals(NONE, p.changed(OFF));
++        assertEquals(ENABLE, p.exit(OFF));
++    }
++    @Test public void leavingBeforeReadyCancelsTheDeferredDisable() {
++        var p = new OfflineBluetoothOwnership();
++        assertEquals(NONE, p.enter(TURNING_ON));
++        assertEquals(NONE, p.exit(TURNING_ON));
++        assertEquals(NONE, p.changed(ON));
++    }
++    @Test public void manualEnableAfterEntryWithRadioOffIsNotOverridden() {
++        var p = new OfflineBluetoothOwnership();
++        assertEquals(NONE, p.enter(OFF));
++        assertEquals(NONE, p.changed(TURNING_ON));
++        assertEquals(NONE, p.changed(ON));
++        assertEquals(NONE, p.exit(ON));
++    }
++}
+diff --git a/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepConfigPatchTest.java b/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepConfigPatchTest.java
+new file mode 100644
+index 0000000..92b18d2
+--- /dev/null
++++ b/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepConfigPatchTest.java
+@@ -0,0 +1,40 @@
++package io.github.adkimsm.cirno.services;
++
++import io.github.adkimsm.cirno.configs.settings.OfflineSleepConfigPatch;
++import org.junit.Test;
++import static org.junit.Assert.*;
++
++public class OfflineSleepConfigPatchTest {
++    @Test public void changingOneSettingPreservesOtherKeysAndLegacyDelay() {
++        var updated = OfflineSleepConfigPatch.apply(
++                "{\"offlineSleepEnabled\":false,\"offlineSleepDelay\":15,\"another\":{\"a\":2}}",
++                OfflineSleepConfigPatch.Field.ENABLED, true);
++        assertTrue(updated.get("offlineSleepEnabled").getAsBoolean());
++        assertEquals(15, updated.get("offlineSleepDelay").getAsInt());
++        assertEquals(2, updated.getAsJsonObject("another").get("a").getAsInt());
++    }
++    @Test public void delayAndWhitelistWritesOnlyChangeTheirExplicitKey() {
++        var updated = OfflineSleepConfigPatch.apply(
++                "{\"offlineSleepDelay\":15,\"offlineSleepWhitelist\":\"legacy.pkg\"}",
++                OfflineSleepConfigPatch.Field.DELAY_SECONDS, 65);
++        assertEquals(120, updated.get("offlineSleepDelay").getAsInt());
++        assertEquals("legacy.pkg", updated.get("offlineSleepWhitelist").getAsString());
++        var whitelist = OfflineSleepConfigPatch.apply(updated.toString(),
++                OfflineSleepConfigPatch.Field.WHITELIST, "legacy.pkg,!legacy.pkg#10");
++        assertEquals(120, whitelist.get("offlineSleepDelay").getAsInt());
++        assertEquals("legacy.pkg,!legacy.pkg#10", whitelist.get("offlineSleepWhitelist").getAsString());
++    }
++    @Test public void bluetoothSwitchPreservesOtherSettingsAndLegacyKey() {
++        var updated = OfflineSleepConfigPatch.apply(
++                "{\"offlineSleepEnabled\":true,\"offlineSleepCloseBluetooth\":false,\"offlineSleepDelay\":60}",
++                OfflineSleepConfigPatch.Field.DISABLE_BLUETOOTH, false);
++        assertFalse(updated.get("offlineSleepDisableBluetooth").getAsBoolean());
++        assertFalse(updated.get("offlineSleepCloseBluetooth").getAsBoolean());
++        assertTrue(updated.get("offlineSleepEnabled").getAsBoolean());
++        assertEquals(60, updated.get("offlineSleepDelay").getAsInt());
++    }
++    @Test(expected = RuntimeException.class)
++    public void malformedConfigurationCannotBeReplacedByThePatch() {
++        OfflineSleepConfigPatch.apply("broken", OfflineSleepConfigPatch.Field.ENABLED, true);
++    }
++}
+diff --git a/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepEntryScheduleTest.java b/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepEntryScheduleTest.java
+new file mode 100644
+index 0000000..887a62b
+--- /dev/null
++++ b/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepEntryScheduleTest.java
+@@ -0,0 +1,45 @@
++package io.github.adkimsm.cirno.services;
++
++import org.junit.Test;
++import static org.junit.Assert.*;
++import static io.github.adkimsm.cirno.services.OfflineSleepEntrySchedule.ENTER;
++import static io.github.adkimsm.cirno.services.OfflineSleepEntrySchedule.NONE;
++
++public class OfflineSleepEntryScheduleTest {
++    @Test public void zeroDelayEntersImmediatelyAndOnlyOnce() {
++        var entry = new OfflineSleepEntrySchedule();
++        assertEquals(ENTER, entry.update(true, 500, 0));
++        assertEquals(NONE, entry.update(true, 501, 0));
++        assertEquals(NONE, entry.update(false, 502, 0));
++        assertEquals(ENTER, entry.update(true, 502, 0));
++    }
++    @Test public void repeatedEventsDoNotPostponeExactDeadline() {
++        var entry = new OfflineSleepEntrySchedule();
++        assertEquals(61000L, entry.update(true, 1000, 60));
++        assertEquals(61000L, entry.update(true, 24000, 60));
++        assertEquals(61000L, entry.update(true, 60999, 60));
++        assertEquals(ENTER, entry.update(true, 61000, 60));
++        assertEquals(NONE, entry.update(true, 61001, 60));
++    }
++    @Test public void callWakeOrNetworkRecoveryInvalidatesPriorDeadline() {
++        var entry = new OfflineSleepEntrySchedule();
++        assertEquals(62000L, entry.update(true, 2000, 60));
++        assertEquals(NONE, entry.update(false, 61500, 60));
++        assertEquals(121600L, entry.update(true, 61600, 60));
++        assertEquals(121600L, entry.update(true, 62000, 60));
++        assertEquals(ENTER, entry.update(true, 121600, 60));
++    }
++    @Test public void settingsReloadPreservesPendingStartAndCancelsOldDeadline() {
++        var entry = new OfflineSleepEntrySchedule();
++        assertEquals(61000L, entry.update(true, 1000, 60));
++        assertEquals(121000L, entry.update(true, 30000, 120));
++        assertEquals(121000L, entry.update(true, 61000, 120));
++        assertEquals(ENTER, entry.update(true, 61500, 60));
++    }
++    @Test public void hookStopClearsPendingState() {
++        var entry = new OfflineSleepEntrySchedule();
++        assertEquals(61000L, entry.update(true, 1000, 60));
++        entry.reset();
++        assertEquals(121000L, entry.update(true, 61000, 60));
++    }
++}
+diff --git a/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepPolicyTest.java b/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepPolicyTest.java
+new file mode 100644
+index 0000000..391d150
+--- /dev/null
++++ b/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepPolicyTest.java
+@@ -0,0 +1,22 @@
++package io.github.adkimsm.cirno.services;
++
++import org.junit.Test;
++import static org.junit.Assert.*;
++
++public class OfflineSleepPolicyTest {
++    @Test public void onlyBothSwitchesOffAllowEntry() {
++        assertFalse(OfflineSleepPolicy.shouldEnter(true, false, false, true, false));
++        assertFalse(OfflineSleepPolicy.shouldEnter(true, false, true, false, false));
++        assertTrue(OfflineSleepPolicy.shouldEnter(true, false, false, false, false));
++        assertFalse(OfflineSleepPolicy.shouldEnter(true, false, true, true, false));
++    }
++    @Test public void interactiveDisabledAndCallsAlwaysExempt() {
++        assertFalse(OfflineSleepPolicy.shouldEnter(true, true, false, false, false));
++        assertFalse(OfflineSleepPolicy.shouldEnter(false, false, false, false, false));
++        assertFalse(OfflineSleepPolicy.shouldEnter(true, false, false, false, true));
++    }
++    @Test public void unknownSwitchStateFailsOpen() {
++        assertFalse(OfflineSleepPolicy.shouldEnter(true, false, null, false, false));
++        assertFalse(OfflineSleepPolicy.shouldEnter(true, false, false, null, false));
++    }
++}
+diff --git a/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepSettingsTest.java b/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepSettingsTest.java
+new file mode 100644
+index 0000000..7ca0214
+--- /dev/null
++++ b/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepSettingsTest.java
+@@ -0,0 +1,42 @@
++package io.github.adkimsm.cirno.services;
++
++import com.google.gson.Gson;
++import io.github.adkimsm.cirno.configs.settings.GlobalSettings;
++import org.junit.Test;
++import static org.junit.Assert.*;
++
++public class OfflineSleepSettingsTest {
++    @Test public void existingConfigurationDoesNotSilentlyEnableRestrictions() {
++        GlobalSettings s = GlobalSettings.ensureInitialized(new Gson().fromJson(
++                "{\"freezeDelay\":5,\"hookType\":\"vivo\"}", GlobalSettings.class));
++        assertFalse(s.offlineSleepEnabled);
++        assertEquals(60, s.offlineSleepDelay);
++        assertEquals("", s.offlineSleepWhitelist);
++        assertFalse(s.offlineSleepCloseBluetooth);
++        assertEquals(1200, s.offlineSleepBluetoothDelaySeconds);
++        assertEquals("vivo", s.hookType);
++    }
++    @Test public void malformedNewFieldsAreNormalizedWithoutChangingNormalPolicy() {
++        GlobalSettings s = new GlobalSettings();
++        s.offlineSleepDelay = -100;
++        s.offlineSleepWhitelist = null;
++        s.freezeDelay = 7;
++        s = GlobalSettings.ensureInitialized(s);
++        assertEquals(0, s.offlineSleepDelay);
++        assertEquals("", s.offlineSleepWhitelist);
++        assertEquals(7, s.freezeDelay);
++    }
++    @Test public void legacySecondValuesRoundUpWithoutUsingTheOldBluetoothDelay() {
++        GlobalSettings s = GlobalSettings.ensureInitialized(new Gson().fromJson(
++                "{\"offlineSleepDelay\":15,\"offlineSleepCloseBluetooth\":true,\"offlineSleepBluetoothDelaySeconds\":1200,\"freezeDelay\":9}",
++                GlobalSettings.class));
++        assertEquals(60, s.offlineSleepDelay);
++        assertEquals(9, s.freezeDelay);
++        assertEquals(0, GlobalSettings.normalizeOfflineSleepDelay(0));
++        assertEquals(60, GlobalSettings.normalizeOfflineSleepDelay(60));
++        assertEquals(120, GlobalSettings.normalizeOfflineSleepDelay(61));
++        assertEquals(3600, GlobalSettings.normalizeOfflineSleepDelay(3600));
++        assertEquals(3600, GlobalSettings.normalizeOfflineSleepDelay(Integer.MAX_VALUE));
++        assertEquals(60, new Gson().fromJson(new Gson().toJson(s), GlobalSettings.class).offlineSleepDelay);
++    }
++}
+diff --git a/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepSignalsTest.java b/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepSignalsTest.java
+new file mode 100644
+index 0000000..09bf895
+--- /dev/null
++++ b/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepSignalsTest.java
+@@ -0,0 +1,40 @@
++package io.github.adkimsm.cirno.services;
++
++import io.github.adkimsm.cirno.configs.settings.GlobalSettings;
++import org.junit.Test;
++import static org.junit.Assert.*;
++
++public class OfflineSleepSignalsTest {
++    @Test public void onlyRelevantSettingsWakeTheEligibilityCheck() {
++        assertTrue(OfflineSleepSignals.affectsEligibility("wifi_on"));
++        assertTrue(OfflineSleepSignals.affectsEligibility("mobile_data"));
++        assertTrue(OfflineSleepSignals.affectsEligibility("mobile_data12"));
++        assertTrue(OfflineSleepSignals.affectsEligibility("multi_sim_data_call"));
++        assertTrue(OfflineSleepSignals.affectsEligibility(null));
++        assertTrue(OfflineSleepSignals.affectsEligibility("global"));
++        assertFalse(OfflineSleepSignals.affectsEligibility("mobile_data_always_on"));
++        assertFalse(OfflineSleepSignals.affectsEligibility("adb_enabled"));
++        assertFalse(OfflineSleepSignals.affectsEligibility("animator_duration_scale"));
++    }
++    @Test public void bluetoothControlDefaultsOnAndRefreshesWhenDisabled() {
++        GlobalSettings config = new GlobalSettings();
++        var base = OfflineSleepSignals.Tuning.from(config);
++        assertTrue(base.disableBluetooth());
++        config.offlineSleepDisableBluetooth = false;
++        var changed = OfflineSleepSignals.Tuning.from(config);
++        assertFalse(changed.disableBluetooth());
++        assertNotEquals(base, changed);
++    }
++    @Test public void unrelatedConfigWritesDoNotChangeDeepSleepTuning() {
++        GlobalSettings config = new GlobalSettings();
++        var base = OfflineSleepSignals.Tuning.from(config);
++        config.freezeDelay = 33;
++        config.logLevel = GlobalSettings.LOG_LEVEL_DEBUG;
++        config.offlineSleepBluetoothDelaySeconds = 7200;
++        assertEquals(base, OfflineSleepSignals.Tuning.from(config));
++        config.offlineSleepDelay = 15;
++        assertEquals(base, OfflineSleepSignals.Tuning.from(config));
++        config.offlineSleepWhitelist = "com.example.app#10";
++        assertNotEquals(base, OfflineSleepSignals.Tuning.from(config));
++    }
++}
+diff --git a/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepWakeLockPolicyTest.java b/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepWakeLockPolicyTest.java
+new file mode 100644
+index 0000000..7d25d8d
+--- /dev/null
++++ b/app/src/test/java/io/github/adkimsm/cirno/services/OfflineSleepWakeLockPolicyTest.java
+@@ -0,0 +1,45 @@
++package io.github.adkimsm.cirno.services;
++
++import org.junit.Test;
++import static org.junit.Assert.*;
++
++public class OfflineSleepWakeLockPolicyTest {
++    @Test public void retainRestrictedPartialLockIncludingItsFlags() {
++        assertTrue(OfflineSleepWakeLockPolicy.retainRegistration(0x20000001, true));
++        assertFalse(OfflineSleepWakeLockPolicy.retainRegistration(0x20000001, false));
++        assertFalse(OfflineSleepWakeLockPolicy.retainRegistration(0x2000000a, true));
++    }
++    @Test public void nativeAcquisitionUsesFlagsNotDisplayIdInBothCallingLayouts() {
++        Object[] normal = {new Object(), -1, 0x20000001};
++        assertTrue(OfflineSleepWakeLockPolicy.retainNativeAcquisition(normal, 0, true));
++        assertFalse(OfflineSleepWakeLockPolicy.retainNativeAcquisition(normal, 0, false));
++        Object[] withReceiver = {new Object(), new Object(), 1, 0x2000000a};
++        assertFalse(OfflineSleepWakeLockPolicy.retainNativeAcquisition(withReceiver, 1, true));
++        withReceiver[3] = 1;
++        assertTrue(OfflineSleepWakeLockPolicy.retainNativeAcquisition(withReceiver, 1, true));
++    }
++    @Test public void onlyRestrictedPartialLocksAreOverriddenInAndroidLifecycle() {
++        assertTrue(OfflineSleepWakeLockPolicy.shouldDisable(1, true, false));
++        assertTrue(OfflineSleepWakeLockPolicy.shouldDisable(1, false, true));
++        assertFalse(OfflineSleepWakeLockPolicy.shouldDisable(1, false, false));
++        assertFalse(OfflineSleepWakeLockPolicy.shouldDisable(10, true, true));
++    }
++    @Test public void nativeUpdateReconcilesTheOriginalBitWithTheFinalDisabledBit() {
++        java.util.concurrent.atomic.AtomicBoolean disabled = new java.util.concurrent.atomic.AtomicBoolean(false);
++        assertTrue(OfflineSleepWakeLockPolicy.finishRestrictedNativeTransition(false, false,
++                disabled::get, () -> disabled.set(true)));
++        assertTrue(disabled.get());
++        disabled.set(false);
++        assertFalse(OfflineSleepWakeLockPolicy.finishRestrictedNativeTransition(true, true,
++                disabled::get, () -> disabled.set(true)));
++        assertTrue(disabled.get());
++        assertTrue(OfflineSleepWakeLockPolicy.finishRestrictedNativeTransition(false, true,
++                disabled::get, () -> fail("A natively disabled lock must not be rewritten")));
++    }
++    @Test public void incompatibleNativeStateRetainsThePlatformResult() {
++        assertTrue(OfflineSleepWakeLockPolicy.finishRestrictedNativeTransition(true, true,
++                () -> { throw new NoSuchFieldError("mDisabled"); }, () -> fail("Must not write")));
++        assertFalse(OfflineSleepWakeLockPolicy.finishRestrictedNativeTransition(false, false,
++                () -> false, () -> { throw new IllegalStateException("Unsupported"); }));
++    }
++}
+diff --git a/app/src/test/java/io/github/adkimsm/cirno/ui/page/OfflineSleepUiPreferencesTest.kt b/app/src/test/java/io/github/adkimsm/cirno/ui/page/OfflineSleepUiPreferencesTest.kt
+new file mode 100644
+index 0000000..05ac95d
+--- /dev/null
++++ b/app/src/test/java/io/github/adkimsm/cirno/ui/page/OfflineSleepUiPreferencesTest.kt
+@@ -0,0 +1,42 @@
++package io.github.adkimsm.cirno.ui.page
++
++import io.github.adkimsm.cirno.configs.settings.OfflineSleepWhitelist
++import org.junit.Assert.*
++import org.junit.Test
++
++class OfflineSleepUiPreferencesTest {
++    @Test
++    fun legacySeparatorsAndAllProfileGrantsStillWork() {
++        val list = OfflineSleepWhitelist.parse(" com.example.first, com.example.second;\ncom.example.third ")
++        assertTrue(list.contains("com.example.first", 0))
++        assertTrue(list.contains("com.example.first", 999))
++        assertTrue(list.contains("com.example.second", 10))
++        assertTrue(list.contains("com.example.third", 0))
++        assertFalse(list.contains("com.example.unknown", 0))
++    }
++    @Test
++    fun newGrantsOnlyApplyToTheirExactProfile() {
++        val base = "com.example.app.extra"
++        val value = OfflineSleepWhitelist.setExempt(base, "com.example.app", 10, true)
++        val list = OfflineSleepWhitelist.parse(value)
++        assertTrue(list.contains("com.example.app", 10))
++        assertFalse(list.contains("com.example.app", 0))
++        assertFalse(list.contains("com.example.app", 11))
++        assertTrue(list.contains("com.example.app.extra", 0))
++        assertEquals(base, OfflineSleepWhitelist.setExempt(value, "com.example.app", 10, false))
++    }
++    @Test
++    fun scopedOptOutDoesNotRewriteTheRemainingLegacyGrant() {
++        val base = "com.example.app;com.example.app.extra"
++        assertEquals(base, OfflineSleepWhitelist.setExempt(base, "com.example.app", 10, true))
++        val value = OfflineSleepWhitelist.setExempt(base, "com.example.app", 10, false)
++        val list = OfflineSleepWhitelist.parse(value)
++        assertTrue(list.contains("com.example.app", 0))
++        assertFalse(list.contains("com.example.app", 10))
++        assertTrue(list.contains("com.example.app", 999))
++        assertTrue(list.contains("com.example.app.extra", 10))
++        assertTrue(OfflineSleepWhitelist.parse(
++            OfflineSleepWhitelist.setExempt(value, "com.example.app", 10, true)
++        ).contains("com.example.app", 10))
++    }
++}

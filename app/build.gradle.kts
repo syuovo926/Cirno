@@ -73,7 +73,7 @@ configure<ApplicationExtension> {
         minSdk = 31
         targetSdk = 37
         versionCode = 9
-        versionName = "${versionCode}-${buildTime}"
+        versionName = "9-2027010110047-vivo"
     }
 
     val freezerType = "Cirno"

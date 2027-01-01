@@ -91,6 +91,7 @@
   <string name="system_not_flagged_but_frozen">Cirno 已正确执行冻结操作，但系统尚未处理该状态</string>
   <string name="about">关于</string>
   <string name="home_about_freezer">关于 Cirno</string>
+  <string name="about_deep_sleep_origin">基于 Cirno 9-202612311005版本，新增深度睡眠功能</string>
   <string name="about_docs">查看使用文档</string>
   <string name="about_github_source">在 GitHub 查看源码</string>
   <string name="about_telegram_channel">加入我们的 Telegram 频道</string>
@@ -236,4 +237,14 @@
   <string name="welcome_doc_message">欢迎使用 Cirno。开始使用前，请先阅读在线文档（cirno.bot.cd），了解安装配置与常见问题。</string>
   <string name="welcome_doc_open">打开文档</string>
   <string name="welcome_doc_open_failed">无法打开浏览器，请手动访问 %1$s</string>
+  <string name="deep_sleep_title">深度休眠</string>
+  <string name="deep_sleep_disable_bluetooth">休眠时关闭蓝牙</string>
+  <string name="deep_sleep_summary">息屏且 Wi‑Fi 和移动数据均关闭后，按设定时间进入深度休眠。</string>
+  <string name="deep_sleep_entry_delay">休眠延迟</string>
+  <string name="deep_sleep_minutes">%1$d 分钟</string>
+  <string name="deep_sleep_whitelist">深度睡眠白名单</string>
+  <string name="deep_sleep_builtin_exempt">系统已豁免深度休眠</string>
+  <string name="deep_sleep_app_exemption_a11y">让 %1$s 不受深度休眠限制</string>
+  <string name="deep_sleep_save_failed">保存深度休眠设置失败</string>
+  <string name="deep_sleep_whitelist_save_failed">保存深度休眠白名单失败</string>
 </resources>

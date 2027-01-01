@@ -370,7 +370,7 @@ private fun AboutContent(
                         versionCodeY = y + size.height
                     },
                 color = colorScheme.onSurfaceVariantSummary,
-                text = AboutLinks.miuixVersionText(),
+                text = stringResource(R.string.about_deep_sleep_origin),
                 fontSize = 14.sp,
                 textAlign = TextAlign.Center,
             )

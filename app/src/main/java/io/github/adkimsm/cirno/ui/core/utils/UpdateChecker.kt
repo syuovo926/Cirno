@@ -35,48 +35,7 @@ object UpdateChecker {
             .apply()
     }
 
-    suspend fun checkForUpdate(context: Context): UpdateResult? = withContext(Dispatchers.IO) {
-        try {
-            val channel = getUpdateChannel(context)
-            val url = URL(if (channel == CHANNEL_CI) CI_CHECK_URL else CHECK_URL)
-            val conn = url.openConnection() as HttpURLConnection
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 10_000
-            conn.readTimeout = 10_000
-            conn.setRequestProperty("Accept", "application/json")
-
-            if (conn.responseCode != 200) {
-                conn.disconnect()
-                return@withContext null
-            }
-
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
-
-            val json = gson.fromJson(body, JsonObject::class.java) ?: return@withContext null
-
-            val versionName = json.get("versionName")?.asString ?: return@withContext null
-            val downloadUrl = json.get("downloadUrl")?.asString ?: return@withContext null
-            val changelog = json.get("changelog")?.asString
-            val publishedAt = json.get("publishedAt")?.asString
-
-            val localVersionName = BuildConfig.VERSION_NAME
-            val remoteVersion = if (channel == CHANNEL_CI) stripRunNumber(versionName) else versionName
-            if (compareVersions(remoteVersion, localVersionName) <= 0) {
-                return@withContext null
-            }
-
-            UpdateResult(
-                versionName = versionName,
-                downloadUrl = downloadUrl,
-                changelog = changelog,
-                publishedAt = publishedAt
-            )
-        } catch (error: Exception) {
-            Diagnostics.warnUi("ui side 更新检查失败", error)
-            null
-        }
-    }
+    suspend fun checkForUpdate(context: Context): UpdateResult? = null
 
     fun compareVersions(a: String, b: String): Int {
         val aParts = a.split("-", limit = 2)

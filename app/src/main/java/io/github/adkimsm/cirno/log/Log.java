@@ -21,7 +21,7 @@ public class Log {
     private final static File currentLog = new File(GlobalVars.LOG_DIR, "current.log");
 
     static {
-        i("当前Cirno版本: v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + "-" + BuildConfig.BUILD_TIME + ")");
+        i("当前Cirno版本: " + BuildConfig.VERSION_NAME);
         i("设备Android SDK: " + Build.VERSION.SDK_INT);
     }
 

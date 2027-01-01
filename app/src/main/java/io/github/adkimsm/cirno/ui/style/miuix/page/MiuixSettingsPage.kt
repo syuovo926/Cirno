@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.adkimsm.cirno.R
+import io.github.adkimsm.cirno.ui.page.OfflineSleepSettings
 import io.github.adkimsm.cirno.ui.core.feature.NETWORK_SPEED_THRESHOLD_MAX
 import io.github.adkimsm.cirno.ui.core.feature.NETWORK_SPEED_THRESHOLD_MIN
 import io.github.adkimsm.cirno.ui.core.feature.formatSpeedThreshold
@@ -153,6 +154,7 @@ private fun MiuixSettingsContent(
                 item {
                     SmallTitle(text = stringResource(R.string.settings_freeze_group))
                     CirnoCard(modifier = Modifier.padding(12.dp)) {
+                        OfflineSleepSettings()
                         OverlayDropdownPreference(
                             title = stringResource(R.string.freezer_mode),
                             items = lists.freezerModeItems,

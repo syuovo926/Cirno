@@ -37,6 +37,7 @@ import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.adkimsm.cirno.R
+import io.github.adkimsm.cirno.ui.page.MaterialOfflineSleepWhitelistToggle
 import io.github.adkimsm.cirno.configs.checkers.AppConfigs
 import io.github.adkimsm.cirno.ui.core.feature.AppConfigOomAdjDialogHost
 import io.github.adkimsm.cirno.ui.core.feature.AppConfigTarget
@@ -116,6 +117,7 @@ fun MaterialApplicationHome(
                     ) {
                         holder.onWhiteChanged(it)
                     }
+                    MaterialOfflineSleepWhitelistToggle(target.appName, target.packageName, target.userId)
                 }
 
                 if (holder.isSystemApp == false && holder.batteryOptimizationTakeoverEnabled) {

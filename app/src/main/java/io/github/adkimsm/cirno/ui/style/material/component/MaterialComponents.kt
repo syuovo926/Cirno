@@ -86,6 +86,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
@@ -355,9 +356,10 @@ class MaterialSegmentedScope {
 fun MaterialSettingsSection(
     title: String? = null,
     modifier: Modifier = Modifier,
-    content: MaterialSegmentedScope.() -> Unit,
+    content: @Composable MaterialSegmentedScope.() -> Unit,
 ) {
-    val scope = MaterialSegmentedScope().apply(content)
+    val scope = MaterialSegmentedScope()
+    scope.content()
     if (scope.items.isEmpty()) return
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -385,6 +387,7 @@ fun MaterialSegmentedScope.MaterialSwitchItem(
     summary: String?,
     checked: Boolean,
     enabled: Boolean = true,
+    accessibilityLabel: String? = null,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     item { index, count ->
@@ -394,6 +397,7 @@ fun MaterialSegmentedScope.MaterialSwitchItem(
             modifier = Modifier.semantics {
                 role = Role.Switch
                 toggleableState = ToggleableState(checked)
+                if (accessibilityLabel != null) contentDescription = accessibilityLabel
             },
             enabled = enabled,
             verticalAlignment = Alignment.CenterVertically,
@@ -449,6 +453,7 @@ fun MaterialSegmentedScope.MaterialSliderItem(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int,
+    enabled: Boolean = true,
     onValueChange: (Float) -> Unit,
     onValueFinished: () -> Unit,
 ) {
@@ -462,6 +467,7 @@ fun MaterialSegmentedScope.MaterialSliderItem(
             }
         }
         SegmentedListItem(
+            enabled = enabled,
             shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
             verticalAlignment = Alignment.CenterVertically,
             colors = materialSegmentedListItemColors(),
@@ -489,6 +495,7 @@ fun MaterialSegmentedScope.MaterialSliderItem(
                     Spacer(modifier = Modifier.height(6.dp))
                     Slider(
                         state = sliderState,
+                        enabled = enabled,
                         onValueChange = { next ->
                             sliderState.value = next
                             onValueChange(next)

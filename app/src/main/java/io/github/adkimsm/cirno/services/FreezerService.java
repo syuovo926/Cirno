@@ -335,6 +335,9 @@ public class FreezerService {
 
         FreezerHandler.removeAppMessage(appRecord);
         thawProcesses(appRecord, reason);
+        // Direct thaw also serves synchronous component/service recovery. Never block it globally.
+        if (OfflineSleepService.restricts(appRecord))
+            FreezerHandler.sendTemporaryFreezeMessage(appRecord, 1000);
     }
 
     static void thawProcesses(AppRecord appRecord) {
@@ -481,6 +484,14 @@ public class FreezerService {
     public static void temporaryUnfreezeIfNeed(AppRecord appRecord, String reason, long interval) {
         if (appRecord == null)
             return;
+        if (OfflineSleepService.restricts(appRecord)) {
+            // Required synchronous IPC must complete; it gets a bounded thaw, never a permanent exemption.
+            if (reason == null || !(reason.contains("Binder") || reason.contains("Provider"))) return;
+            FreezerHandler.removeAppMessage(appRecord);
+            thawProcesses(appRecord, reason);
+            FreezerHandler.sendTemporaryFreezeMessage(appRecord, Math.min(Math.max(1, interval), 1000));
+            return;
+        }
 
         boolean blacklisted = AppConfigs.isBlackApp(appRecord.getPackageName(), appRecord.getUserId());
         if (!blacklisted && appRecord.isSystem()) {

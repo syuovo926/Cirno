@@ -26,7 +26,7 @@ object RootConfigRepository {
         }
     }
 
-    private fun isLoaded(): Boolean =
+    internal fun isLoaded(): Boolean =
         loaded && GlobalVars.globalSettings != null && GlobalVars.applicationSettings != null
 
     fun loadIntoMemory(): Boolean {

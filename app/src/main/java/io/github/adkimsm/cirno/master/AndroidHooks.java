@@ -365,6 +365,7 @@ public class AndroidHooks {
         }
         NotificationExemptionHandler.stopForHotReload();
         NetworkStateMonitor.stopForHotReload();
+        io.github.adkimsm.cirno.services.OfflineSleepService.stopForHotReload();
         NetworkSpeedMonitor.stopForHotReload();
         MonitorBinderHub.stopForHotReload();
         NkBinderService.stop();

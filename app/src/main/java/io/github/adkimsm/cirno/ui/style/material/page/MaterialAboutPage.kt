@@ -44,7 +44,6 @@ import io.github.adkimsm.cirno.ui.style.material.component.MaterialActionItem
 import io.github.adkimsm.cirno.ui.style.material.component.MaterialPageScaffold
 import io.github.adkimsm.cirno.ui.style.material.component.MaterialSettingsSection
 import io.github.adkimsm.cirno.ui.style.material.component.MaterialSurfaceCard
-import io.github.adkimsm.cirno.ui.style.material.component.MaterialTonalPill
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -99,7 +98,12 @@ fun MaterialAboutPage(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    MaterialTonalPill(text = AboutLinks.versionBadge())
+                    Text(
+                        text = stringResource(R.string.about_deep_sleep_origin),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = stringResource(R.string.app_description),

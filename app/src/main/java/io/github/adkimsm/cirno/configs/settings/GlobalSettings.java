@@ -21,10 +21,24 @@ public class GlobalSettings {
     public String hookType = HOOK_TYPE_AUTO;
     public String freezerMode = FREEZER_MODE_UID;
     public int freezeDelay = 5;
+    public boolean offlineSleepEnabled = false;
+    public static final int MAX_OFFLINE_SLEEP_DELAY_MINUTES = 60;
+    public int offlineSleepDelay = 60;
+    public String offlineSleepWhitelist = "";
+    public boolean offlineSleepDisableBluetooth = true;
+    // Retained for compatibility with existing backups; deep sleep no longer reads these options.
+    public boolean offlineSleepCloseBluetooth = false;
+    public int offlineSleepBluetoothDelaySeconds = 1200;
     public int wakeFreezeDelay = 30;
     public int networkSpeedThreshold = 102400;
     public String batteryOptimizationMode = BATTERY_OPT_MODE_DISABLED;
     public String logLevel = LOG_LEVEL_INFO;
+
+    /** Stored in seconds for existing configurations. Round up any nonzero legacy value. */
+    public static int normalizeOfflineSleepDelay(int seconds) {
+        int capped = Math.max(0, Math.min(MAX_OFFLINE_SLEEP_DELAY_MINUTES * 60, seconds));
+        return ((capped + 59) / 60) * 60;
+    }
 
     public static GlobalSettings ensureInitialized(GlobalSettings settings) {
         if (settings == null) {
@@ -33,6 +47,8 @@ public class GlobalSettings {
         if (settings.hookType == null) {
             settings.hookType = HOOK_TYPE_AUTO;
         }
+        if (settings.offlineSleepWhitelist == null) settings.offlineSleepWhitelist = "";
+        settings.offlineSleepDelay = normalizeOfflineSleepDelay(settings.offlineSleepDelay);
         if ("all_user_apps".equals(settings.batteryOptimizationMode)
                 || "clear_user_apps".equals(settings.batteryOptimizationMode)) {
             settings.batteryOptimizationMode = BATTERY_OPT_MODE_DISABLED;

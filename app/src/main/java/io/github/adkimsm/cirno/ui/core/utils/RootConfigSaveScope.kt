@@ -1,6 +1,8 @@
 package io.github.adkimsm.cirno.ui.core.utils
 
 import io.github.adkimsm.cirno.provide.BatteryOptimizationBinder
+import io.github.adkimsm.cirno.configs.ConfigManager
+import io.github.adkimsm.cirno.configs.settings.OfflineSleepConfigPatch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -53,6 +55,26 @@ object RootConfigSaveScope {
                 } else {
                     onFailed()
                     WindowUtils.showToast(error)
+                }
+            }
+        }
+    }
+
+    fun saveOfflineSleepSettingAndThen(
+        field: OfflineSleepConfigPatch.Field,
+        value: Any,
+        defaultError: String,
+        onSuccess: () -> Unit,
+        onFailed: () -> Unit,
+    ) {
+        scope.launch {
+            val saved = saveMutex.withLock { ConfigManager.manager.saveOfflineSleepSettingSU(field, value) }
+            withContext(Dispatchers.Main) {
+                if (saved) {
+                    onSuccess()
+                } else {
+                    onFailed()
+                    WindowUtils.showToast(defaultError)
                 }
             }
         }

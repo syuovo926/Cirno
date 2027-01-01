@@ -21,6 +21,7 @@ public class NetworkStateMonitor {
     private static volatile ConnectivityManager.NetworkCallback sCallback;
 
     public static synchronized void init() {
+        OfflineSleepService.init();
         if (sCallback != null)
             return;
 

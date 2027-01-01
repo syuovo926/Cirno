@@ -27,7 +27,7 @@ public class ConfigFileObserver extends FileObserver {
     private static final Object LOCK = new Object();
 
     public ConfigFileObserver() {
-        super(GlobalVars.CONFIG_DIR, FileObserver.DELETE | FileObserver.DELETE_SELF | FileObserver.MODIFY | FileObserver.MOVE_SELF);
+        super(GlobalVars.CONFIG_DIR, FileObserver.DELETE | FileObserver.DELETE_SELF | FileObserver.MODIFY | FileObserver.MOVE_SELF | FileObserver.MOVED_TO);
         reInit();
         readConfigSynchronized();
     }
@@ -51,6 +51,7 @@ public class ConfigFileObserver extends FileObserver {
                 break;
             }
             case FileObserver.DELETE:
+            case FileObserver.MOVED_TO:
             case FileObserver.MODIFY: {
                 // 只响应两个配置文件的变化，无关文件事件不再取消已排队的重载任务
                 if (!GLOBAL_SETTINGS_FILE.equals(path) && !APPLICATION_SETTINGS_FILE.equals(path)) break;
@@ -87,6 +88,7 @@ public class ConfigFileObserver extends FileObserver {
             BatteryOptimizationService.requestSync(0);
             NetworkSpeedMonitor.onConfigurationChanged();
             ReKernel.syncMonitorNetApps();
+            io.github.adkimsm.cirno.services.OfflineSleepService.refresh();
             NotificationExemptionHandler.requestRefresh();
             AudioPlaybackEvidence.onConfigurationChanged(AppService.getAllRecordsSnapshot());
             io.github.adkimsm.cirno.services.LocationEvidence.onConfigurationChanged();
