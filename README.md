@@ -10,8 +10,7 @@
 > 深度睡眠功能仅在 vivo OriginOS 6 和 OriginOS 7 上实测通过，其他品牌和 ROM 尚未验证。
 > 与原版的全部差异见 [CIRNO-VIVO.md](CIRNO-VIVO.md)。
 
-[![Release](https://img.shields.io/github/release/Nep-Timeline/Cirno.svg)](https://github.com/Nep-Timeline/Cirno/releases/latest)
-[![CI_Build](https://github.com/Nep-Timeline/Cirno/actions/workflows/android.yml/badge.svg)](https://github.com/Nep-Timeline/Cirno/actions/workflows/android.yml)
+[![Release](https://img.shields.io/github/v/release/syuovo926/Cirno.svg)](https://github.com/syuovo926/Cirno/releases/latest)
 
 Cirno 是一个运行在 Android 12+ 全平台的应用冻结器，用于使后台应用完全不占用 CPU 资源，来提高设备整体流畅度。
 
